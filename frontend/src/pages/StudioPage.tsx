@@ -50,6 +50,7 @@ export default function StudioPage() {
   const [speed, setSpeed] = useState(1.0);
   const [saveToHistory, setSaveToHistory] = useState(true);
   const [loading, setLoading] = useState(false);
+  const [loadingPresets, setLoadingPresets] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
   const [durationSeconds, setDurationSeconds] = useState<number | null>(null);
@@ -85,6 +86,28 @@ export default function StudioPage() {
     setLangCode(nextLang);
     const firstMatch = voices.find((v) => v.lang === nextLang);
     if (firstMatch) setVoice(firstMatch.id);
+  };
+
+  const handleLoadViPresets = async () => {
+    setLoadingPresets(true);
+    setError(null);
+    try {
+      const data = await fetchVoices(undefined, true);
+      if (data.languages.length > 0) setLanguages(data.languages);
+      if (data.voices.length > 0) {
+        setVoices(data.voices);
+        const firstVi = data.voices.find((v) => v.lang === "vi");
+        if (firstVi && langCode === "vi") setVoice(firstVi.id);
+      }
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Failed to load VieNeu preset voices."
+      );
+    } finally {
+      setLoadingPresets(false);
+    }
   };
 
   const handleSubmit = async (event: FormEvent) => {
@@ -233,12 +256,24 @@ export default function StudioPage() {
           </div>
 
           <div>
-            <label
-              htmlFor="tts-voice"
-              className="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2"
-            >
-              Voice
-            </label>
+            <div className="flex items-center justify-between mb-2">
+              <label
+                htmlFor="tts-voice"
+                className="text-xs font-semibold uppercase tracking-wider text-slate-400"
+              >
+                Voice
+              </label>
+              {langCode === "vi" && (
+                <button
+                  type="button"
+                  disabled={loadingPresets}
+                  onClick={() => void handleLoadViPresets()}
+                  className="text-[11px] font-medium text-sky-400 hover:text-sky-300 disabled:opacity-50 cursor-pointer"
+                >
+                  {loadingPresets ? "Loading..." : "Load VieNeu Presets"}
+                </button>
+              )}
+            </div>
             <select
               id="tts-voice"
               value={voice}

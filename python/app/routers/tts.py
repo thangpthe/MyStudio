@@ -16,9 +16,12 @@ router = APIRouter(tags=["TTS"])
 @router.get("/voices", response_model=VoicesResponse)
 def list_voices(
     lang: Annotated[str | None, Query(description="Optional language code filter.")] = None,
+    load_vi_presets: Annotated[
+        bool, Query(description="Load full VieNeu Vietnamese preset voices.")
+    ] = False,
 ) -> VoicesResponse:
     """Return supported languages and preset/cloned voices."""
-    all_voices = get_all_voices()
+    all_voices = get_all_voices(load_vi_presets=load_vi_presets)
     filtered_voices = (
         [voice for voice in all_voices if voice["lang"] == lang] if lang else all_voices
     )
@@ -35,6 +38,8 @@ async def generate_tts(payload: TTSRequest) -> Response:
             lang_code=payload.lang_code,
             voice=payload.voice,
             speed=payload.speed,
+            temperature=payload.temperature,
+            top_p=payload.top_p,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

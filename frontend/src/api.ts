@@ -43,6 +43,8 @@ export interface TTSRequestPayload {
   lang_code: string;
   voice: string;
   speed: number;
+  temperature?: number;
+  top_p?: number;
   save_to_history?: boolean;
   title?: string;
 }
@@ -57,6 +59,9 @@ export interface CloneVoicePayload {
   text: string;
   referenceAudio: File;
   denoise: boolean;
+  useRefCodes: boolean;
+  temperature: number;
+  topP: number;
   saveVoiceName?: string;
   saveToHistory: boolean;
   title?: string;
@@ -78,8 +83,14 @@ export async function fetchHealth(): Promise<HealthResponse> {
   return response.json() as Promise<HealthResponse>;
 }
 
-export async function fetchVoices(lang?: string): Promise<VoicesResponse> {
-  const query = lang ? `?lang=${encodeURIComponent(lang)}` : "";
+export async function fetchVoices(
+  lang?: string,
+  loadViPresets = false
+): Promise<VoicesResponse> {
+  const params = new URLSearchParams();
+  if (lang) params.set("lang", lang);
+  if (loadViPresets) params.set("load_vi_presets", "true");
+  const query = params.toString() ? `?${params.toString()}` : "";
   const response = await fetch(`${API_BASE_URL}/voices${query}`);
   if (!response.ok) {
     throw new Error(`Failed to load voices (${response.status})`);
@@ -151,6 +162,9 @@ export async function cloneVoice(
   formData.append("text", payload.text);
   formData.append("reference_audio", payload.referenceAudio);
   formData.append("denoise", String(payload.denoise));
+  formData.append("use_ref_codes", String(payload.useRefCodes));
+  formData.append("temperature", String(payload.temperature));
+  formData.append("top_p", String(payload.topP));
   formData.append("save_to_history", String(payload.saveToHistory));
   formData.append("mode", payload.mode);
   if (payload.saveVoiceName?.trim()) {

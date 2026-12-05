@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { ArrowRight, Mic2 } from "lucide-react";
+import { ArrowRight, Mic2, RefreshCw } from "lucide-react";
 import { fetchVoices, LanguageOption, VoiceOption } from "../api";
 
 export default function VoicesPage() {
@@ -8,25 +8,27 @@ export default function VoicesPage() {
   const [languages, setLanguages] = useState<LanguageOption[]>([]);
   const [voices, setVoices] = useState<VoiceOption[]>([]);
   const [selectedLang, setSelectedLang] = useState<string>("all");
+  const [loadingPresets, setLoadingPresets] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const loadCatalog = async (loadViPresets = false) => {
+    if (loadViPresets) setLoadingPresets(true);
+    setError(null);
+    try {
+      const data = await fetchVoices(undefined, loadViPresets);
+      setLanguages(data.languages);
+      setVoices(data.voices);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Failed to load voice catalog."
+      );
+    } finally {
+      setLoadingPresets(false);
+    }
+  };
+
   useEffect(() => {
-    let active = true;
-    fetchVoices()
-      .then((data) => {
-        if (!active) return;
-        setLanguages(data.languages);
-        setVoices(data.voices);
-      })
-      .catch((err) => {
-        if (!active) return;
-        setError(
-          err instanceof Error ? err.message : "Failed to load voice catalog."
-        );
-      });
-    return () => {
-      active = false;
-    };
+    void loadCatalog(false);
   }, []);
 
   const visibleVoices = useMemo(() => {
@@ -42,13 +44,28 @@ export default function VoicesPage() {
 
   return (
     <div className="space-y-6">
-      <header>
-        <h2 className="text-2xl font-bold tracking-tight text-white">
-          Voice Catalog
-        </h2>
-        <p className="text-sm text-slate-400 mt-1">
-          Explore available Kokoro voices and launch one directly in the Studio.
-        </p>
+      <header className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3">
+        <div>
+          <h2 className="text-2xl font-bold tracking-tight text-white">
+            Voice Catalog
+          </h2>
+          <p className="text-sm text-slate-400 mt-1">
+            Explore available Kokoro & VieNeu voices and launch one directly in
+            the Studio.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          disabled={loadingPresets}
+          onClick={() => void loadCatalog(true)}
+          className="inline-flex items-center gap-1.5 self-start px-3.5 py-2 rounded-xl text-xs font-medium bg-slate-900 border border-slate-800 text-slate-300 hover:text-white hover:border-slate-700 disabled:opacity-50 transition-colors cursor-pointer"
+        >
+          <RefreshCw
+            className={`h-3.5 w-3.5 ${loadingPresets ? "animate-spin" : ""}`}
+          />
+          {loadingPresets ? "Loading VieNeu Presets..." : "Load VieNeu Presets"}
+        </button>
       </header>
 
       <div className="flex flex-wrap gap-2">

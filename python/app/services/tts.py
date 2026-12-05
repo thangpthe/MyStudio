@@ -44,9 +44,9 @@ KOKORO_VOICES: list[dict[str, str]] = [
 ]
 
 
-def get_all_voices() -> list[dict[str, str]]:
+def get_all_voices(load_vi_presets: bool = False) -> list[dict[str, str]]:
     """Return combined Kokoro and VieNeu-TTS voice catalog."""
-    return [*KOKORO_VOICES, *list_vietnamese_voices()]
+    return [*KOKORO_VOICES, *list_vietnamese_voices(load_presets=load_vi_presets)]
 
 
 def get_loaded_pipeline_count() -> int:
@@ -92,11 +92,19 @@ def synthesize_wav_bytes(
     lang_code: str = "a",
     voice: str = "af_heart",
     speed: float = 1.0,
+    temperature: float = 0.55,
+    top_p: float = 0.9,
     device: str | None = None,
 ) -> tuple[bytes, float]:
     """Synthesize speech and return (wav_bytes, duration_seconds)."""
     if lang_code == "vi":
-        return synthesize_vietnamese_wav_bytes(text=text, voice=voice)
+        return synthesize_vietnamese_wav_bytes(
+            text=text,
+            voice=voice,
+            speed=speed,
+            temperature=temperature,
+            top_p=top_p,
+        )
 
     full_audio, sample_rate = synthesize_audio(
         text=text,

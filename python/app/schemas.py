@@ -10,6 +10,8 @@ class TTSRequest(BaseModel):
     lang_code: str = Field("a", min_length=1, max_length=4)
     voice: str = Field("af_heart", min_length=1)
     speed: float = Field(1.0, ge=0.5, le=2.0)
+    temperature: float = Field(0.55, ge=0.1, le=1.2)
+    top_p: float = Field(0.9, ge=0.1, le=1.0)
     save_to_history: bool = Field(True, description="Save generated audio to library.")
     title: str | None = Field(None, max_length=120, description="Optional clip title.")
 

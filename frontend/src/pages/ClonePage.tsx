@@ -12,7 +12,10 @@ export default function ClonePage() {
   const [text, setText] = useState(VI_SAMPLE_TEXT);
   const [title, setTitle] = useState("");
   const [saveVoiceName, setSaveVoiceName] = useState("");
-  const [denoise, setDenoise] = useState(true);
+  const [denoise, setDenoise] = useState(false);
+  const [useRefCodes, setUseRefCodes] = useState(true);
+  const [temperature, setTemperature] = useState(0.5);
+  const [topP, setTopP] = useState(0.9);
   const [saveToHistory, setSaveToHistory] = useState(true);
   const [mode, setMode] = useState<"v3turbo" | "v3nano">("v3turbo");
   const [loading, setLoading] = useState(false);
@@ -62,6 +65,9 @@ export default function ClonePage() {
         text,
         referenceAudio: referenceFile,
         denoise,
+        useRefCodes,
+        temperature,
+        topP,
         saveVoiceName,
         saveToHistory,
         title,
@@ -220,12 +226,88 @@ export default function ClonePage() {
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div className="rounded-xl border border-slate-800 bg-slate-950/80 px-3.5 py-2.5 space-y-1.5">
+            <div className="flex items-center justify-between">
+              <label
+                htmlFor="clone-temp"
+                className="text-xs font-semibold uppercase tracking-wider text-slate-400"
+              >
+                Temperature (Stability)
+              </label>
+              <span className="text-xs font-semibold text-sky-400">
+                {temperature.toFixed(2)}
+              </span>
+            </div>
+            <input
+              id="clone-temp"
+              type="range"
+              min={0.1}
+              max={1.1}
+              step={0.05}
+              value={temperature}
+              onChange={(e) => setTemperature(Number(e.target.value))}
+              className="w-full accent-sky-400"
+            />
+            <p className="text-[11px] text-slate-500">
+              Lower (0.4–0.6) stays closer to the reference voice; higher adds variation.
+            </p>
+          </div>
+
+          <div className="rounded-xl border border-slate-800 bg-slate-950/80 px-3.5 py-2.5 space-y-1.5">
+            <div className="flex items-center justify-between">
+              <label
+                htmlFor="clone-top-p"
+                className="text-xs font-semibold uppercase tracking-wider text-slate-400"
+              >
+                Top-P
+              </label>
+              <span className="text-xs font-semibold text-sky-400">
+                {topP.toFixed(2)}
+              </span>
+            </div>
+            <input
+              id="clone-top-p"
+              type="range"
+              min={0.3}
+              max={1.0}
+              step={0.05}
+              value={topP}
+              onChange={(e) => setTopP(Number(e.target.value))}
+              className="w-full accent-sky-400"
+            />
+            <p className="text-[11px] text-slate-500">
+              Controls sampling diversity (0.85–0.95 recommended).
+            </p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           <label className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-950/80 px-3.5 py-2.5 text-sm text-slate-300 cursor-pointer">
-            <span>Denoise Reference Audio</span>
+            <div>
+              <span className="block">Denoise Sample</span>
+              <span className="text-[11px] text-slate-500">
+                Off for clean recordings
+              </span>
+            </div>
             <input
               type="checkbox"
               checked={denoise}
               onChange={(e) => setDenoise(e.target.checked)}
+              className="h-4 w-4 accent-sky-400"
+            />
+          </label>
+
+          <label className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-950/80 px-3.5 py-2.5 text-sm text-slate-300 cursor-pointer">
+            <div>
+              <span className="block">Copy Prosody</span>
+              <span className="text-[11px] text-slate-500">
+                Use reference pacing
+              </span>
+            </div>
+            <input
+              type="checkbox"
+              checked={useRefCodes}
+              onChange={(e) => setUseRefCodes(e.target.checked)}
               className="h-4 w-4 accent-sky-400"
             />
           </label>
