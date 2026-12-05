@@ -1,0 +1,1 @@
+{"root":["./src/app.tsx","./src/api.ts","./src/main.tsx","./src/vite-env.d.ts","./src/components/audioplayercard.tsx","./src/components/layout.tsx","./src/pages/clonepage.tsx","./src/pages/librarypage.tsx","./src/pages/studiopage.tsx","./src/pages/voicespage.tsx"],"version":"5.9.3"}
