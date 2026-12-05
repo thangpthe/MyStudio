@@ -6,12 +6,15 @@ import tempfile
 import threading
 from pathlib import Path
 from typing import Any
-
+import vieneu
+import logging
+logger = logging.getLogger(__name__)
 import librosa
 import numpy as np
 import soundfile as sf
 
 from app.config import OUTPUT_DIR
+from app.services.audio_post import denoise_output, get_engine_denoiser
 
 _VIENEU_LOCK = threading.Lock()
 _VIENEU_CACHE: dict[str, Any] = {}
@@ -99,26 +102,65 @@ def list_vietnamese_voices(load_presets: bool = False) -> list[dict[str, str]]:
     return voices
 
 
-def _prepare_reference_wav(ref_audio_path: str | Path) -> Path:
-    """Decode any audio format to a clean, trimmed, normalized mono WAV file."""
-    src = Path(ref_audio_path)
-    wav, sr = librosa.load(str(src), sr=None, mono=True)
+REF_MAX_SECONDS = 8.0  # the engine only uses the first 8 s of a reference clip
+REF_MIN_SECONDS = 3.0
+REF_TRIM_DB = 30  # same silence threshold the engine applies itself
+
+
+def prepare_reference_wav(
+    ref_audio_path: str | Path,
+    engine: Any,
+    denoise_strength: float = 0.0,
+    start_seconds: float = 0.0,
+) -> Path:
+    """Decode a reference clip into the exact WAV that is fed to the engine.
+
+    Steps: decode to mono at the original sample rate (no resampling), take up to
+    8 s starting at ``start_seconds``, trim edge silence, then optionally filter
+    noise (``denoise_strength`` 0.0-1.0, blended with the original). The level is
+    left untouched and the file is written as float32 so nothing is requantized.
+    """
+    wav, sr = librosa.load(str(ref_audio_path), sr=None, mono=True)
     if wav.size == 0:
         raise ValueError("Reference audio file is empty.")
 
-    wav_trimmed, _ = librosa.effects.trim(wav, top_db=28)
-    if wav_trimmed.size > 0:
-        wav = wav_trimmed
+    start = int(max(start_seconds, 0.0) * sr)
+    if start >= wav.size:
+        raise ValueError("Reference start offset is beyond the end of the audio.")
+    wav = wav[start : start + int(REF_MAX_SECONDS * sr)]
 
-    peak = float(np.max(np.abs(wav)))
-    if peak > 0:
-        wav = (wav / peak) * 0.95
+    trimmed, _ = librosa.effects.trim(wav, top_db=REF_TRIM_DB)
+    if trimmed.size > 0:
+        wav = trimmed
+    if wav.size == 0:
+        raise ValueError("Reference audio contains no usable speech.")
+
+    if denoise_strength > 0:
+        denoiser = get_engine_denoiser(engine)
+        if denoiser is None:
+            raise ValueError("Reference noise filter is not available for this engine mode.")
+        wav = denoise_output(wav, int(sr), denoiser, denoise_strength)
 
     with tempfile.NamedTemporaryFile(delete=False, suffix=".wav") as tmp:
         out_path = Path(tmp.name)
-
-    sf.write(str(out_path), wav.astype(np.float32), int(sr), subtype="PCM_16")
+    sf.write(str(out_path), wav.astype(np.float32), int(sr), subtype="FLOAT")
     return out_path
+
+
+def preview_reference_wav_bytes(
+    ref_audio_path: str | Path,
+    mode: str = "v3turbo",
+    denoise_strength: float = 0.0,
+    start_seconds: float = 0.0,
+) -> tuple[bytes, float]:
+    """Return the processed reference clip so the user can listen before cloning."""
+    engine = get_vieneu_engine(mode=mode)
+    prepared = prepare_reference_wav(ref_audio_path, engine, denoise_strength, start_seconds)
+    try:
+        data, sr = sf.read(str(prepared), dtype="float32")
+    finally:
+        prepared.unlink(missing_ok=True)
+    return _encode_wav(data, int(sr))
 
 
 def _encode_wav(
@@ -165,20 +207,47 @@ def synthesize_vietnamese_wav_bytes(
 def clone_voice_wav_bytes(
     text: str,
     ref_audio_path: str | Path,
-    denoise: bool = True,
+    ref_denoise: float = 0.0,
     use_ref_codes: bool = True,
     temperature: float = 0.5,
     top_p: float = 0.9,
     save_voice_name: str | None = None,
     mode: str = "v3turbo",
+    speed: float = 1.0,
+    output_denoise: float = 0.0,
+    ref_start: float = 0.0,
 ) -> tuple[bytes, float, str | None]:
-    """Clone a voice from a reference audio file and synthesize speech."""
+    """Clone a voice from a reference audio file and synthesize speech.
+
+    ``ref_denoise`` (0.0-1.0) filters noise from the reference clip before the
+    voice is extracted; ``ref_start`` picks where the 8 s window begins.
+    ``output_denoise`` (0.0-1.0) filters noise from the generated audio itself
+    (0 = off). ``speed`` is applied last, after noise filtering.
+    """
     cleaned = text.strip()
     if not cleaned:
         raise ValueError("Input text must not be empty.")
 
     engine = get_vieneu_engine(mode=mode)
-    prepared_wav = _prepare_reference_wav(ref_audio_path)
+
+    print(
+    "[CLONE-DIAG]",
+    "VieNeu version:", getattr(vieneu, "__version__", "unknown"),
+    "| Backend:", getattr(engine, "backend", "unknown"),
+    "| Engine:", type(engine.engine).__name__,
+    "| Sample rate:", engine.sample_rate,
+)
+
+    denoiser = None
+    if output_denoise > 0:
+        denoiser = get_engine_denoiser(engine)
+        if denoiser is None:
+            raise ValueError(
+                "Output noise filter is not available for this engine mode."
+            )
+    prepared_wav = prepare_reference_wav(
+        ref_audio_path, engine, ref_denoise, ref_start
+    )
     enrolled_name: str | None = None
 
     try:
@@ -186,7 +255,7 @@ def clone_voice_wav_bytes(
             enrolled_name = engine.add_voice(
                 save_voice_name.strip(),
                 str(prepared_wav),
-                denoise=denoise,
+                denoise=False,  # already applied in prepare_reference_wav
                 use_ref_codes=use_ref_codes,
                 save=True,
             )
@@ -202,7 +271,7 @@ def clone_voice_wav_bytes(
             audio = engine.infer(
                 text=cleaned,
                 ref_audio=str(prepared_wav),
-                denoise=denoise,
+                denoise=False,  # already applied in prepare_reference_wav
                 use_ref_codes=use_ref_codes,
                 temperature=temperature,
                 top_p=top_p,
@@ -210,5 +279,8 @@ def clone_voice_wav_bytes(
     finally:
         prepared_wav.unlink(missing_ok=True)
 
-    wav_bytes, duration_seconds = _encode_wav(audio, engine.sample_rate)
+    if denoiser is not None:
+        audio = denoise_output(audio, engine.sample_rate, denoiser, output_denoise)
+
+    wav_bytes, duration_seconds = _encode_wav(audio, engine.sample_rate, speed=speed)
     return wav_bytes, duration_seconds, enrolled_name

@@ -58,7 +58,8 @@ export interface TTSResult {
 export interface CloneVoicePayload {
   text: string;
   referenceAudio: File;
-  denoise: boolean;
+  refDenoise: number;
+  refStart: number;
   useRefCodes: boolean;
   temperature: number;
   topP: number;
@@ -66,6 +67,8 @@ export interface CloneVoicePayload {
   saveToHistory: boolean;
   title?: string;
   mode: "v3turbo" | "v3nano";
+  speed: number;
+  outputDenoise: number;
 }
 
 export interface CloneVoiceResult extends TTSResult {
@@ -161,12 +164,15 @@ export async function cloneVoice(
   const formData = new FormData();
   formData.append("text", payload.text);
   formData.append("reference_audio", payload.referenceAudio);
-  formData.append("denoise", String(payload.denoise));
+  formData.append("ref_denoise", String(payload.refDenoise));
+  formData.append("ref_start", String(payload.refStart));
   formData.append("use_ref_codes", String(payload.useRefCodes));
   formData.append("temperature", String(payload.temperature));
   formData.append("top_p", String(payload.topP));
   formData.append("save_to_history", String(payload.saveToHistory));
   formData.append("mode", payload.mode);
+  formData.append("speed", String(payload.speed));
+  formData.append("output_denoise", String(payload.outputDenoise));
   if (payload.saveVoiceName?.trim()) {
     formData.append("save_voice_name", payload.saveVoiceName.trim());
   }
@@ -202,5 +208,52 @@ export async function cloneVoice(
     durationSeconds: durationHeader ? Number(durationHeader) : null,
     audioId,
     clonedVoice,
+  };
+}
+
+export interface PreviewReferencePayload {
+  referenceAudio: File;
+  refDenoise: number;
+  refStart: number;
+  mode: "v3turbo" | "v3nano";
+}
+
+export interface PreviewReferenceResult {
+  blob: Blob;
+  durationSeconds: number | null;
+}
+
+/** Fetch the reference clip exactly as the cloning engine will receive it. */
+export async function previewReference(
+  payload: PreviewReferencePayload
+): Promise<PreviewReferenceResult> {
+  const formData = new FormData();
+  formData.append("reference_audio", payload.referenceAudio);
+  formData.append("ref_denoise", String(payload.refDenoise));
+  formData.append("ref_start", String(payload.refStart));
+  formData.append("mode", payload.mode);
+
+  const response = await fetch(`${API_BASE_URL}/clone/preview-reference`, {
+    method: "POST",
+    body: formData,
+  });
+
+  if (!response.ok) {
+    let detail = `Reference preview failed (${response.status})`;
+    try {
+      const errorData = (await response.json()) as { detail?: string };
+      if (errorData.detail) {
+        detail = errorData.detail;
+      }
+    } catch {
+      // Keep fallback message when error body is not JSON.
+    }
+    throw new Error(detail);
+  }
+
+  const durationHeader = response.headers.get("X-Audio-Duration");
+  return {
+    blob: await response.blob(),
+    durationSeconds: durationHeader ? Number(durationHeader) : null,
   };
 }

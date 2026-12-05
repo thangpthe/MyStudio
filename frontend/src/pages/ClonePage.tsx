@@ -1,7 +1,10 @@
-import { ChangeEvent, FormEvent, useEffect, useState } from "react";
-import { AudioLines, Loader2, Upload, Wand2 } from "lucide-react";
-import { cloneVoice } from "../api";
+import { ChangeEvent, FormEvent, useEffect, useRef, useState } from "react";
+import { AudioLines, Loader2, Upload, Volume2, Wand2 } from "lucide-react";
+import { cloneVoice, previewReference } from "../api";
 import AudioPlayerCard from "../components/AudioPlayerCard";
+
+const REF_MAX_SECONDS = 8;
+const REF_MIN_SECONDS = 3;
 
 const VI_SAMPLE_TEXT =
   "Xin chào! Đây là giọng nói tiếng Việt được nhân bản trực tiếp trên máy bằng VieNeu-TTS.";
@@ -12,10 +15,17 @@ export default function ClonePage() {
   const [text, setText] = useState(VI_SAMPLE_TEXT);
   const [title, setTitle] = useState("");
   const [saveVoiceName, setSaveVoiceName] = useState("");
-  const [denoise, setDenoise] = useState(false);
+  const [refDenoise, setRefDenoise] = useState(0);
+  const [refStart, setRefStart] = useState(0);
+  const [refDuration, setRefDuration] = useState<number | null>(null);
+  const [processedUrl, setProcessedUrl] = useState<string | null>(null);
+  const [previewing, setPreviewing] = useState(false);
+  const previewSeq = useRef(0);
   const [useRefCodes, setUseRefCodes] = useState(true);
   const [temperature, setTemperature] = useState(0.5);
   const [topP, setTopP] = useState(0.9);
+  const [speed, setSpeed] = useState(1.0);
+  const [outputDenoise, setOutputDenoise] = useState(0);
   const [saveToHistory, setSaveToHistory] = useState(true);
   const [mode, setMode] = useState<"v3turbo" | "v3nano">("v3turbo");
   const [loading, setLoading] = useState(false);
@@ -36,14 +46,51 @@ export default function ClonePage() {
     };
   }, [audioUrl]);
 
+  useEffect(() => {
+    return () => {
+      if (processedUrl) URL.revokeObjectURL(processedUrl);
+    };
+  }, [processedUrl]);
+
+  // A processed preview is only valid for the settings it was made with.
+  useEffect(() => {
+    previewSeq.current += 1; // also discards any preview request still in flight
+    setProcessedUrl(null);
+  }, [referenceFile, refDenoise, refStart, mode]);
+
   const handleFileChange = (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0] || null;
     setReferenceFile(file);
+    setRefStart(0);
+    setRefDuration(null);
     setError(null);
     setRefPreviewUrl((prev) => {
       if (prev) URL.revokeObjectURL(prev);
       return file ? URL.createObjectURL(file) : null;
     });
+  };
+
+  const handlePreview = async () => {
+    if (!referenceFile) return;
+    const seq = previewSeq.current;
+    setPreviewing(true);
+    setError(null);
+    try {
+      const result = await previewReference({
+        referenceAudio: referenceFile,
+        refDenoise,
+        refStart,
+        mode,
+      });
+      if (seq !== previewSeq.current) return; // settings changed meanwhile
+      setProcessedUrl(URL.createObjectURL(result.blob));
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Failed to preview reference."
+      );
+    } finally {
+      setPreviewing(false);
+    }
   };
 
   const handleSubmit = async (event: FormEvent) => {
@@ -64,7 +111,8 @@ export default function ClonePage() {
       const result = await cloneVoice({
         text,
         referenceAudio: referenceFile,
-        denoise,
+        refDenoise,
+        refStart,
         useRefCodes,
         temperature,
         topP,
@@ -72,6 +120,8 @@ export default function ClonePage() {
         saveToHistory,
         title,
         mode,
+        speed,
+        outputDenoise,
       });
 
       const nextUrl = URL.createObjectURL(result.blob);
@@ -142,7 +192,107 @@ export default function ClonePage() {
           {refPreviewUrl && (
             <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3 space-y-1.5">
               <p className="text-xs text-slate-400">Reference Preview</p>
-              <audio controls src={refPreviewUrl} className="w-full" />
+              <audio
+                controls
+                src={refPreviewUrl}
+                className="w-full"
+                onLoadedMetadata={(e) => {
+                  const d = e.currentTarget.duration;
+                  setRefDuration(Number.isFinite(d) ? d : null);
+                }}
+              />
+            </div>
+          )}
+
+          {refDuration !== null && refDuration < REF_MIN_SECONDS && (
+            <p className="text-xs text-amber-300">
+              This sample is only {refDuration.toFixed(1)}s. Under{" "}
+              {REF_MIN_SECONDS}s the clone may sound less like the original.
+            </p>
+          )}
+
+          {refDuration !== null && refDuration > REF_MAX_SECONDS && (
+            <div className="rounded-xl border border-slate-800 bg-slate-950/80 px-3.5 py-2.5 space-y-1.5">
+              <div className="flex items-center justify-between">
+                <label
+                  htmlFor="ref-start"
+                  className="text-xs font-semibold uppercase tracking-wider text-slate-400"
+                >
+                  Sample Window
+                </label>
+                <span className="text-xs font-semibold text-sky-400">
+                  {refStart.toFixed(1)}s – {(refStart + REF_MAX_SECONDS).toFixed(1)}s
+                </span>
+              </div>
+              <input
+                id="ref-start"
+                type="range"
+                min={0}
+                max={Math.max(refDuration - REF_MAX_SECONDS, 0)}
+                step={0.5}
+                value={refStart}
+                onChange={(e) => setRefStart(Number(e.target.value))}
+                className="w-full accent-sky-400"
+              />
+              <p className="text-[11px] text-slate-500">
+                Only {REF_MAX_SECONDS}s of the sample is used for cloning. Pick
+                the cleanest stretch of speech.
+              </p>
+            </div>
+          )}
+
+          <div className="rounded-xl border border-slate-800 bg-slate-950/80 px-3.5 py-2.5 space-y-1.5">
+            <div className="flex items-center justify-between">
+              <label
+                htmlFor="ref-denoise"
+                className="text-xs font-semibold uppercase tracking-wider text-slate-400"
+              >
+                Sample Noise Filter
+              </label>
+              <span className="text-xs font-semibold text-sky-400">
+                {refDenoise === 0 ? "Off" : `${Math.round(refDenoise * 100)}%`}
+              </span>
+            </div>
+            <input
+              id="ref-denoise"
+              type="range"
+              min={0}
+              max={1}
+              step={0.05}
+              value={refDenoise}
+              onChange={(e) => setRefDenoise(Number(e.target.value))}
+              className="w-full accent-sky-400"
+            />
+            <p className="text-[11px] text-slate-500">
+              Cleans noise from the sample before the voice is extracted. Leave
+              off for clean recordings; listen to the preview to check the
+              voice is not altered.
+            </p>
+          </div>
+
+          {referenceFile && (
+            <div className="space-y-2">
+              <button
+                type="button"
+                onClick={handlePreview}
+                disabled={previewing}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium bg-slate-900 border border-slate-800 text-slate-300 hover:text-white hover:border-slate-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer"
+              >
+                {previewing ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-sky-400" />
+                ) : (
+                  <Volume2 className="h-3.5 w-3.5 text-sky-400" />
+                )}
+                Preview processed sample
+              </button>
+              {processedUrl && (
+                <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3 space-y-1.5">
+                  <p className="text-xs text-slate-400">
+                    Processed sample (what the engine will hear)
+                  </p>
+                  <audio controls src={processedUrl} className="w-full" />
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -281,22 +431,64 @@ export default function ClonePage() {
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-          <label className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-950/80 px-3.5 py-2.5 text-sm text-slate-300 cursor-pointer">
-            <div>
-              <span className="block">Denoise Sample</span>
-              <span className="text-[11px] text-slate-500">
-                Off for clean recordings
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div className="rounded-xl border border-slate-800 bg-slate-950/80 px-3.5 py-2.5 space-y-1.5">
+            <div className="flex items-center justify-between">
+              <label
+                htmlFor="clone-speed"
+                className="text-xs font-semibold uppercase tracking-wider text-slate-400"
+              >
+                Speed
+              </label>
+              <span className="text-xs font-semibold text-sky-400">
+                {speed.toFixed(2)}x
               </span>
             </div>
             <input
-              type="checkbox"
-              checked={denoise}
-              onChange={(e) => setDenoise(e.target.checked)}
-              className="h-4 w-4 accent-sky-400"
+              id="clone-speed"
+              type="range"
+              min={0.8}
+              max={1.25}
+              step={0.05}
+              value={speed}
+              onChange={(e) => setSpeed(Number(e.target.value))}
+              className="w-full accent-sky-400"
             />
-          </label>
+            <p className="text-[11px] text-slate-500">
+              1.00x keeps the voice untouched; larger changes may add artifacts.
+            </p>
+          </div>
 
+          <div className="rounded-xl border border-slate-800 bg-slate-950/80 px-3.5 py-2.5 space-y-1.5">
+            <div className="flex items-center justify-between">
+              <label
+                htmlFor="clone-output-denoise"
+                className="text-xs font-semibold uppercase tracking-wider text-slate-400"
+              >
+                Output Noise Filter
+              </label>
+              <span className="text-xs font-semibold text-sky-400">
+                {outputDenoise === 0 ? "Off" : `${Math.round(outputDenoise * 100)}%`}
+              </span>
+            </div>
+            <input
+              id="clone-output-denoise"
+              type="range"
+              min={0}
+              max={1}
+              step={0.05}
+              value={outputDenoise}
+              onChange={(e) => setOutputDenoise(Number(e.target.value))}
+              className="w-full accent-sky-400"
+            />
+            <p className="text-[11px] text-slate-500">
+              Filters noise from the generated audio. Higher is cleaner but can
+              change the voice; 0 = off.
+            </p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <label className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-950/80 px-3.5 py-2.5 text-sm text-slate-300 cursor-pointer">
             <div>
               <span className="block">Copy Prosody</span>
@@ -354,7 +546,7 @@ export default function ClonePage() {
           subtitle={
             enrolledVoice
               ? `Saved custom voice: ${enrolledVoice} (now available in Studio)`
-              : `Engine: VieNeu-TTS (${mode})`
+              : `Engine: VieNeu-TTS (${mode}) • Speed: ${speed.toFixed(2)}x`
           }
           audioUrl={audioUrl}
           durationSeconds={durationSeconds}
