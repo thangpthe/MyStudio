@@ -5,3 +5,5 @@ fastapi
 uvicorn[standard]
 python-multipart
 vieneu
+faster-whisper>=1.1.0,<2.0.0
+av>=11,<19

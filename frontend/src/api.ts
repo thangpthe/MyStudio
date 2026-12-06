@@ -75,6 +75,43 @@ export interface CloneVoiceResult extends TTSResult {
   clonedVoice: string | null;
 }
 
+
+export interface TranscriptionWord {
+  start: number | null;
+  end: number | null;
+  word: string;
+  probability: number | null;
+}
+
+export interface TranscriptionSegment {
+  id: number;
+  start: number;
+  end: number;
+  text: string;
+  words: TranscriptionWord[];
+}
+
+export interface TranscriptionResult {
+  language: string;
+  language_probability: number;
+  duration: number;
+  model: string;
+  device: string;
+  compute_type: string;
+  segments: TranscriptionSegment[];
+}
+
+export interface TranscriptionPayload {
+  audio: File;
+  model_size?: string;
+  language?: string;
+  device?: string;
+  compute_type?: string;
+  word_timestamps?: boolean;
+  vad_filter?: boolean;
+}
+
+
 export const API_BASE_URL =
   import.meta.env.VITE_API_URL?.replace(/\/$/, "") || "http://127.0.0.1:8000";
 
@@ -256,4 +293,618 @@ export async function previewReference(
     blob: await response.blob(),
     durationSeconds: durationHeader ? Number(durationHeader) : null,
   };
+}
+
+export async function transcribeAudio(
+  payload: TranscriptionPayload,
+): Promise<TranscriptionResult> {
+  const formData = new FormData();
+
+  formData.append("audio", payload.audio);
+  formData.append("model_size", payload.model_size ?? "small");
+  formData.append("language", payload.language ?? "auto");
+  formData.append("device", payload.device ?? "auto");
+  formData.append("compute_type", payload.compute_type ?? "auto");
+  formData.append(
+    "word_timestamps",
+    String(payload.word_timestamps ?? true),
+  );
+  formData.append(
+    "vad_filter",
+    String(payload.vad_filter ?? true),
+  );
+
+  const response = await fetch(`${API_BASE_URL}/transcribe`, {
+    method: "POST",
+    body: formData,
+  });
+
+  if (!response.ok) {
+    let message = "Không thể tạo phụ đề.";
+
+    try {
+      const errorData = await response.json();
+      message = errorData.detail || message;
+    } catch {
+      // Giữ thông báo mặc định nếu response không phải JSON.
+    }
+
+    throw new Error(message);
+  }
+
+  return (await response.json()) as TranscriptionResult;
+}
+
+export interface ComfyUIStatusResponse {
+  online: boolean;
+  comfyui_url: string;
+  checkpoints: string[];
+  samplers: string[];
+  schedulers: string[];
+  error?: string | null;
+}
+
+export interface ImageGeneratePayload {
+  prompt: string;
+  negative_prompt?: string;
+  checkpoint?: string;
+  width: number;
+  height: number;
+  steps: number;
+  cfg: number;
+  sampler_name: string;
+  scheduler: string;
+  seed: number;
+  comfyui_url?: string;
+  workflow_json?: Record<string, unknown>;
+}
+
+export interface ImageRecord {
+  id: string;
+  prompt: string;
+  negative_prompt: string;
+  checkpoint: string;
+  width: number;
+  height: number;
+  steps: number;
+  cfg: number;
+  seed: number;
+  created_at: string;
+  image_url: string;
+}
+
+export async function fetchComfyUIStatus(
+  comfyuiUrl?: string
+): Promise<ComfyUIStatusResponse> {
+  const query = comfyuiUrl?.trim()
+    ? `?comfyui_url=${encodeURIComponent(comfyuiUrl.trim())}`
+    : "";
+  const response = await fetch(`${API_BASE_URL}/comfyui/status${query}`);
+  if (!response.ok) {
+    throw new Error(`Failed to check ComfyUI status (${response.status})`);
+  }
+  return response.json() as Promise<ComfyUIStatusResponse>;
+}
+
+export async function generateComfyUIImage(
+  payload: ImageGeneratePayload
+): Promise<ImageRecord> {
+  const response = await fetch(`${API_BASE_URL}/comfyui/generate`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!response.ok) {
+    let detail = `Image generation failed (${response.status})`;
+    try {
+      const errorData = (await response.json()) as { detail?: string };
+      if (errorData.detail) detail = errorData.detail;
+    } catch {
+      // Keep fallback message.
+    }
+    throw new Error(detail);
+  }
+  return response.json() as Promise<ImageRecord>;
+}
+
+export async function fetchImageHistory(): Promise<ImageRecord[]> {
+  const response = await fetch(`${API_BASE_URL}/comfyui/history`);
+  if (!response.ok) {
+    throw new Error(`Failed to load image history (${response.status})`);
+  }
+  const data = (await response.json()) as { items: ImageRecord[] };
+  return data.items;
+}
+
+export interface VideoScenePayload {
+  image_url: string;
+  duration_seconds: number;
+}
+
+export interface SubtitleCuePayload {
+  start: number;
+  end: number;
+  text: string;
+}
+
+export interface VideoRenderPayload {
+  title?: string;
+  scenes: VideoScenePayload[];
+  audio_url?: string;
+  subtitles?: SubtitleCuePayload[];
+  fps?: number;
+  width?: number;
+  height?: number;
+  api_base_url?: string;
+}
+
+export interface VideoRecord {
+  id: string;
+  title: string;
+  duration_seconds: number;
+  scene_count: number;
+  width: number;
+  height: number;
+  fps: number;
+  size_bytes: number;
+  created_at: string;
+  video_url: string;
+}
+
+export async function renderRemotionVideo(
+  payload: VideoRenderPayload
+): Promise<VideoRecord> {
+  const response = await fetch(`${API_BASE_URL}/video/render`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ...payload, api_base_url: API_BASE_URL }),
+  });
+  if (!response.ok) {
+    let detail = `Video render failed (${response.status})`;
+    try {
+      const errorData = (await response.json()) as { detail?: string };
+      if (errorData.detail) detail = errorData.detail;
+    } catch {
+      // Keep fallback message.
+    }
+    throw new Error(detail);
+  }
+  return response.json() as Promise<VideoRecord>;
+}
+
+export async function fetchVideoHistory(): Promise<VideoRecord[]> {
+  const response = await fetch(`${API_BASE_URL}/video/history`);
+  if (!response.ok) {
+    throw new Error(`Failed to load video history (${response.status})`);
+  }
+  const data = (await response.json()) as { items: VideoRecord[] };
+  return data.items;
+}
+
+export async function deleteVideoHistoryItem(videoId: string): Promise<void> {
+  const response = await fetch(`${API_BASE_URL}/video/history/${videoId}`, {
+    method: "DELETE",
+  });
+  if (!response.ok) {
+    throw new Error(`Failed to delete video (${response.status})`);
+  }
+}
+
+export function getVideoFileUrl(videoPath: string): string {
+  if (videoPath.startsWith("http")) return videoPath;
+  return `${API_BASE_URL}${videoPath}`;
+}
+
+export interface ProjectSummary {
+  id: string;
+  name: string;
+  description: string;
+  currentVersion: number;
+  lessonCount: number;
+  updatedAt: string;
+}
+
+export interface StudioSceneData {
+  subtitle?: string | null;
+  badge?: string | null;
+  body?: string | null;
+  bullets: string[];
+  imageUrl?: string | null;
+  steps: { label: string; description?: string | null }[];
+  leftColumn?: { heading: string; points: string[] } | null;
+  rightColumn?: { heading: string; points: string[] } | null;
+  stats: { value: string; label: string; accent?: "blue" | "green" | "orange" | "red" }[];
+}
+
+export interface StudioScene {
+  id: string;
+  type: string;
+  title: string;
+  narration: string;
+  startFrame: number;
+  durationInFrames: number;
+  templateId:
+    | "Title"
+    | "Section"
+    | "TextImage"
+    | "Process"
+    | "Comparison"
+    | "Infographic"
+    | "Warning"
+    | "Summary";
+  background: "white" | "mint" | "sky" | "warm" | "alert";
+  elements: unknown[];
+  animation: {
+    enter: string;
+    exit: string;
+    durationFrames: number;
+    delayFrames: number;
+    easing: string;
+  };
+  assets: string[];
+  notes: string;
+  data: StudioSceneData;
+}
+
+export interface StudioAudioTrack {
+  id: string;
+  assetId?: string;
+  url: string;
+  title: string;
+  durationSeconds: number;
+  startFrame: number;
+  volume: number;
+}
+
+export interface StudioLesson {
+  id: string;
+  title: string;
+  fps: number;
+  width: number;
+  height: number;
+  scenes: StudioScene[];
+  audioTracks: StudioAudioTrack[];
+  subtitles: { start: number; end: number; text: string }[];
+}
+
+export interface StudioProject {
+  id: string;
+  name: string;
+  description: string;
+  themeId: string;
+  currentVersion: number;
+  versions: { version: number; savedAt: string; note: string }[];
+  lessons: StudioLesson[];
+  assets: unknown[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PlannedSceneItem {
+  scene: StudioScene;
+  illustrationPromptVi: string;
+  illustrationPromptEn: string;
+}
+
+export interface AssetItem {
+  id: string;
+  name: string;
+  filePath: string;
+  storedName: string;
+  fileType: string;
+  dimensions?: { width: number; height: number } | null;
+  tags: string[];
+  description: string;
+  projectId?: string | null;
+  missing?: boolean;
+}
+
+export interface RenderJobRecord {
+  job_id: string;
+  title: string;
+  status: "queued" | "rendering" | "completed" | "failed" | "cancelled";
+  composition_id: string;
+  width: number;
+  height: number;
+  fps: number;
+  created_at: string;
+  updated_at: string;
+  output?: VideoRecord | null;
+  error?: string | null;
+}
+
+export async function listProjects(): Promise<ProjectSummary[]> {
+  const res = await fetch(`${API_BASE_URL}/projects`);
+  if (!res.ok) throw new Error(`Failed to load projects (${res.status})`);
+  return res.json() as Promise<ProjectSummary[]>;
+}
+
+export async function createProject(payload: {
+  name: string;
+  description?: string;
+  lessonTitle?: string;
+}): Promise<StudioProject> {
+  const res = await fetch(`${API_BASE_URL}/projects`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error(`Failed to create project (${res.status})`);
+  return res.json() as Promise<StudioProject>;
+}
+
+export async function getProject(projectId: string): Promise<StudioProject> {
+  const res = await fetch(`${API_BASE_URL}/projects/${projectId}`);
+  if (!res.ok) throw new Error(`Failed to load project (${res.status})`);
+  return res.json() as Promise<StudioProject>;
+}
+
+export async function updateProject(
+  projectId: string,
+  payload: {
+    name?: string;
+    description?: string;
+    lessons?: StudioLesson[];
+    versionNote?: string;
+  }
+): Promise<StudioProject> {
+  const res = await fetch(`${API_BASE_URL}/projects/${projectId}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error(`Failed to save project (${res.status})`);
+  return res.json() as Promise<StudioProject>;
+}
+
+export async function duplicateProject(
+  projectId: string
+): Promise<StudioProject> {
+  const res = await fetch(`${API_BASE_URL}/projects/${projectId}/duplicate`, {
+    method: "POST",
+  });
+  if (!res.ok) throw new Error(`Failed to duplicate project (${res.status})`);
+  return res.json() as Promise<StudioProject>;
+}
+
+export async function deleteProject(projectId: string): Promise<void> {
+  const res = await fetch(`${API_BASE_URL}/projects/${projectId}`, {
+    method: "DELETE",
+  });
+  if (!res.ok) throw new Error(`Failed to delete project (${res.status})`);
+}
+
+export async function importScriptFile(
+  file: File
+): Promise<{ filename: string; text: string }> {
+  const formData = new FormData();
+  formData.append("file", file);
+  const res = await fetch(`${API_BASE_URL}/planner/import`, {
+    method: "POST",
+    body: formData,
+  });
+  if (!res.ok) throw new Error(`Failed to import file (${res.status})`);
+  return res.json() as Promise<{ filename: string; text: string }>;
+}
+
+export async function planScenesFromScript(payload: {
+  script: string;
+  lessonTitle: string;
+  fps?: number;
+}): Promise<PlannedSceneItem[]> {
+  const res = await fetch(`${API_BASE_URL}/planner/plan`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error(`Failed to plan scenes (${res.status})`);
+  const data = (await res.json()) as { items: PlannedSceneItem[] };
+  return data.items;
+}
+
+export async function listAssets(params?: {
+  q?: string;
+  file_type?: string;
+}): Promise<AssetItem[]> {
+  const qs = new URLSearchParams();
+  if (params?.q) qs.set("q", params.q);
+  if (params?.file_type) qs.set("file_type", params.file_type);
+  const query = qs.toString() ? `?${qs.toString()}` : "";
+  const res = await fetch(`${API_BASE_URL}/assets${query}`);
+  if (!res.ok) throw new Error(`Failed to load assets (${res.status})`);
+  const data = (await res.json()) as { items: AssetItem[] };
+  return data.items;
+}
+
+export async function uploadAsset(
+  file: File,
+  tags = "",
+  description = ""
+): Promise<AssetItem> {
+  const formData = new FormData();
+  formData.append("file", file);
+  formData.append("tags", tags);
+  formData.append("description", description);
+  const res = await fetch(`${API_BASE_URL}/assets/upload`, {
+    method: "POST",
+    body: formData,
+  });
+  if (!res.ok) throw new Error(`Failed to upload asset (${res.status})`);
+  return res.json() as Promise<AssetItem>;
+}
+
+export async function deleteAsset(assetId: string): Promise<void> {
+  const res = await fetch(`${API_BASE_URL}/assets/${assetId}`, {
+    method: "DELETE",
+  });
+  if (!res.ok) throw new Error(`Failed to delete asset (${res.status})`);
+}
+
+export function getAssetUrl(filePath: string): string {
+  if (filePath.startsWith("http")) return filePath;
+  return `${API_BASE_URL}${filePath}`;
+}
+
+export async function enqueueLectureRenderJob(payload: {
+  projectName: string;
+  lesson: StudioLesson;
+}): Promise<RenderJobRecord> {
+  const res = await fetch(`${API_BASE_URL}/video/jobs`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ...payload, api_base_url: API_BASE_URL }),
+  });
+  if (!res.ok) throw new Error(`Failed to enqueue render (${res.status})`);
+  return res.json() as Promise<RenderJobRecord>;
+}
+
+export async function listRenderJobs(): Promise<RenderJobRecord[]> {
+  const res = await fetch(`${API_BASE_URL}/video/jobs`);
+  if (!res.ok) throw new Error(`Failed to load render jobs (${res.status})`);
+  return res.json() as Promise<RenderJobRecord[]>;
+}
+
+export async function cancelRenderJob(jobId: string): Promise<RenderJobRecord> {
+  const res = await fetch(`${API_BASE_URL}/video/jobs/${jobId}/cancel`, {
+    method: "POST",
+  });
+  if (!res.ok) throw new Error(`Failed to cancel job (${res.status})`);
+  return res.json() as Promise<RenderJobRecord>;
+}
+
+export async function deleteImageHistoryItem(imageId: string): Promise<void> {
+  const response = await fetch(`${API_BASE_URL}/comfyui/history/${imageId}`, {
+    method: "DELETE",
+  });
+  if (!response.ok) {
+    throw new Error(`Failed to delete image (${response.status})`);
+  }
+}
+
+export function getComfyUIImageUrl(imagePath: string): string {
+  if (imagePath.startsWith("http")) return imagePath;
+  return `${API_BASE_URL}${imagePath}`;
+}
+
+export interface UpscaleImagePayload {
+  image?: File;
+  sourceImageId?: string;
+  modelName?: string;
+  promptLabel?: string;
+}
+
+export async function upscaleComfyUIImage(
+  payload: UpscaleImagePayload
+): Promise<ImageRecord> {
+  const formData = new FormData();
+  if (payload.image) formData.append("image", payload.image);
+  if (payload.sourceImageId) {
+    formData.append("source_image_id", payload.sourceImageId);
+  }
+  if (payload.modelName) formData.append("model_name", payload.modelName);
+  if (payload.promptLabel) formData.append("prompt_label", payload.promptLabel);
+
+  const response = await fetch(`${API_BASE_URL}/comfyui/upscale`, {
+    method: "POST",
+    body: formData,
+  });
+
+  if (!response.ok) {
+    let detail = `Upscale failed (${response.status})`;
+    try {
+      const errorData = (await response.json()) as { detail?: string };
+      if (errorData.detail) detail = errorData.detail;
+    } catch {
+      // Keep fallback message.
+    }
+    throw new Error(detail);
+  }
+
+  return response.json() as Promise<ImageRecord>;
+}
+
+export interface InpaintImagePayload {
+  image?: File;
+  sourceImageId?: string;
+  mask: Blob;
+  prompt: string;
+  negativePrompt?: string;
+  checkpoint?: string;
+  steps?: number;
+  cfg?: number;
+  denoise?: number;
+  seed?: number;
+}
+
+export interface BatchImageGeneratePayload {
+  prompts: string[];
+  variations_per_prompt?: number;
+  width?: number;
+  height?: number;
+  steps?: number;
+  cfg?: number;
+  sampler_name?: string;
+  scheduler?: string;
+}
+
+export async function generateComfyUIBatch(
+  payload: BatchImageGeneratePayload
+): Promise<ImageRecord[]> {
+  const response = await fetch(`${API_BASE_URL}/comfyui/batch`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!response.ok) {
+    let detail = `Batch image generation failed (${response.status})`;
+    try {
+      const errorData = (await response.json()) as { detail?: string };
+      if (errorData.detail) detail = errorData.detail;
+    } catch {
+      // Keep fallback message.
+    }
+    throw new Error(detail);
+  }
+  const data = (await response.json()) as { items: ImageRecord[] };
+  return data.items;
+}
+
+export async function inpaintComfyUIImage(
+  payload: InpaintImagePayload
+): Promise<ImageRecord> {
+  const formData = new FormData();
+  if (payload.image) formData.append("image", payload.image);
+  if (payload.sourceImageId) {
+    formData.append("source_image_id", payload.sourceImageId);
+  }
+  formData.append("mask", payload.mask, "mask.png");
+  formData.append("prompt", payload.prompt);
+  if (payload.negativePrompt !== undefined) {
+    formData.append("negative_prompt", payload.negativePrompt);
+  }
+  if (payload.checkpoint) formData.append("checkpoint", payload.checkpoint);
+  if (payload.steps !== undefined) formData.append("steps", String(payload.steps));
+  if (payload.cfg !== undefined) formData.append("cfg", String(payload.cfg));
+  if (payload.denoise !== undefined) {
+    formData.append("denoise", String(payload.denoise));
+  }
+  if (payload.seed !== undefined) formData.append("seed", String(payload.seed));
+
+  const response = await fetch(`${API_BASE_URL}/comfyui/inpaint`, {
+    method: "POST",
+    body: formData,
+  });
+
+  if (!response.ok) {
+    let detail = `Inpainting failed (${response.status})`;
+    try {
+      const errorData = (await response.json()) as { detail?: string };
+      if (errorData.detail) detail = errorData.detail;
+    } catch {
+      // Keep fallback message.
+    }
+    throw new Error(detail);
+  }
+
+  return response.json() as Promise<ImageRecord>;
 }

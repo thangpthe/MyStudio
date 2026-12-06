@@ -9,11 +9,14 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@remotion/cli": "^4.0.548",
+    "@remotion/player": "^4.0.548",
     "@tailwindcss/vite": "^4.3.5",
     "lucide-react": "^1.87.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "react-router-dom": "^7.18.7",
+    "remotion": "^4.0.548",
     "tailwindcss": "^4.3.5"
   },
   "devDependencies": {

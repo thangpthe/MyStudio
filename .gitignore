@@ -1,20 +1,28 @@
 # Python virtual environment & caches
 .venv/
+python/.venv/
 venv/
 __pycache__/
 *.py[cod]
 *$py.class
 .pytest_cache/
 
-# Generated audio outputs
+# Generated outputs (audio, images, videos, projects, assets)
 python/outputs/
-python/.venv/
 *.wav
+*.mp4
 
-# Node / Frontend
+# Node / Frontend / Remotion
+node_modules/
 frontend/node_modules/
 frontend/dist/
 frontend/.vite/
+remotion/node_modules/
+remotion/out/
+remotion/build/
+remotion/.cache/
+remotion/.remotion/
+*.tsbuildinfo
 npm-debug.log*
 
 # Environment & IDE

@@ -1,0 +1,108 @@
+import { Composition } from "remotion";
+import { MedicalLectureComposition } from "./MedicalLectureComposition";
+import {
+  calculateLessonDurationInFrames,
+  MedicalLectureProps,
+} from "./schema/project";
+import { VideoComposition } from "./VideoComposition";
+import { VideoCompositionProps } from "./types";
+
+const DEFAULT_PROPS: VideoCompositionProps = {
+  title: "VideoCreator Studio",
+  scenes: [],
+  audioUrl: undefined,
+  subtitles: [],
+  fps: 30,
+};
+
+const DEFAULT_LECTURE_PROPS: MedicalLectureProps = {
+  projectName: "Medical Motion Graphics Studio",
+  lesson: {
+    id: "demo-lesson",
+    title: "Bài giảng mẫu",
+    fps: 30,
+    width: 1280,
+    height: 720,
+    scenes: [
+      {
+        id: "scene-1",
+        type: "title",
+        title: "Phòng Chống Lây Nhiễm Y Khoa",
+        narration: "Chào mừng bạn đến với bài giảng minh họa y khoa.",
+        startFrame: 0,
+        durationInFrames: 90,
+        templateId: "Title",
+        background: "sky",
+        elements: [],
+        animation: {
+          enter: "fadeIn",
+          exit: "fadeOut",
+          durationFrames: 15,
+          delayFrames: 0,
+          easing: "smooth",
+        },
+        assets: [],
+        notes: "",
+        data: {
+          badge: "BÀI GIẢNG Y KHOA",
+          subtitle: "Medical Educational Motion Graphics Studio",
+          bullets: [],
+          steps: [],
+          stats: [],
+        },
+      },
+    ],
+    audioTracks: [],
+    subtitles: [],
+  },
+};
+
+export const RemotionRoot: React.FC = () => {
+  return (
+    <>
+      <Composition
+        id="VideoCreatorComposition"
+        component={VideoComposition as unknown as React.FC<Record<string, unknown>>}
+        durationInFrames={150}
+        fps={30}
+        width={1280}
+        height={720}
+        defaultProps={DEFAULT_PROPS as unknown as Record<string, unknown>}
+        calculateMetadata={({ props }) => {
+          const typed = props as unknown as VideoCompositionProps;
+          const fps = typed.fps || 30;
+          const totalSeconds = (typed.scenes || []).reduce(
+            (sum, s) => sum + Math.max(0.5, s.durationSeconds || 3),
+            0
+          );
+          return {
+            durationInFrames: Math.max(30, Math.round(totalSeconds * fps)),
+            fps,
+          };
+        }}
+      />
+
+      <Composition
+        id="MedicalLectureComposition"
+        component={
+          MedicalLectureComposition as unknown as React.FC<Record<string, unknown>>
+        }
+        durationInFrames={90}
+        fps={30}
+        width={1280}
+        height={720}
+        defaultProps={DEFAULT_LECTURE_PROPS as unknown as Record<string, unknown>}
+        calculateMetadata={({ props }) => {
+          const typed = props as unknown as MedicalLectureProps;
+          const lesson = typed.lesson;
+          return {
+            durationInFrames: calculateLessonDurationInFrames(lesson?.scenes ?? []),
+            fps: lesson?.fps || 30,
+            width: lesson?.width || 1280,
+            height: lesson?.height || 720,
+          };
+        }}
+      />
+    </>
+  );
+};

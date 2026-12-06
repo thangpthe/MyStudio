@@ -4,7 +4,18 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import CORS_ORIGINS
-from app.routers import clone, health, history, tts
+from app.routers import (
+    assets,
+    clone,
+    comfyui,
+    health,
+    history,
+    planner,
+    projects,
+    transcription,
+    tts,
+    video,
+)
 
 
 def create_app() -> FastAPI:
@@ -12,7 +23,7 @@ def create_app() -> FastAPI:
     application = FastAPI(
         title="Kokoro & VieNeu TTS Studio API",
         version="2.1.0",
-        description="Modular FastAPI backend for Kokoro TTS, Vietnamese VieNeu-TTS, and Voice Cloning.",
+        description="Modular FastAPI backend for Kokoro TTS, Vietnamese VieNeu-TTS, Voice Cloning, and ComfyUI Image Generation.",
     )
 
     application.add_middleware(
@@ -28,6 +39,12 @@ def create_app() -> FastAPI:
     application.include_router(tts.router)
     application.include_router(clone.router)
     application.include_router(history.router)
+    application.include_router(transcription.router)
+    application.include_router(comfyui.router)
+    application.include_router(video.router)
+    application.include_router(projects.router)
+    application.include_router(planner.router)
+    application.include_router(assets.router)
     return application
 
 

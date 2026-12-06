@@ -1,13 +1,28 @@
 import { useEffect, useState } from "react";
 import { NavLink, Outlet } from "react-router-dom";
-import { AudioLines, AudioWaveform, Library, Mic2, Sparkles } from "lucide-react";
+import {
+  AudioLines,
+  AudioWaveform,
+  Captions,
+  Film,
+  FolderKanban,
+  FolderOpen,
+  Image as ImageIcon,
+  Library,
+  Mic2,
+  Sparkles,
+} from "lucide-react";
 import { fetchHealth, HealthResponse } from "../api";
-
 const NAV_ITEMS = [
+  { to: "/projects", label: "Dự án", icon: FolderKanban, end: false },
   { to: "/", label: "Studio", icon: Sparkles, end: true },
   { to: "/clone", label: "Voice Clone", icon: AudioLines, end: false },
+  { to: "/images", label: "Image Gen", icon: ImageIcon, end: false },
+  { to: "/video", label: "Video Studio", icon: Film, end: false },
+  { to: "/assets", label: "Tài nguyên", icon: FolderOpen, end: false },
   { to: "/library", label: "Audio Library", icon: Library, end: false },
   { to: "/voices", label: "Voices", icon: Mic2, end: false },
+  { to: "/subtitles", label: "Subtitles", icon: Captions, end: false },
 ];
 
 export default function Layout() {
