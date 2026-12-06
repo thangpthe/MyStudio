@@ -18,6 +18,7 @@ from app.services.video import (
     get_video_file_path,
     list_render_jobs,
     list_video_records,
+    render_flexible_storyboard,
     render_medical_lecture,
     render_remotion_video,
 )
@@ -46,6 +47,17 @@ async def render_lecture_video(payload: MedicalLectureRenderRequest) -> VideoRec
     except Exception as exc:
         raise HTTPException(
             status_code=500, detail=f"Lecture render failed: {exc}"
+        ) from exc
+
+
+@router.post("/render-flexible", response_model=VideoRecord)
+async def render_flexible_video(payload: dict) -> VideoRecord:
+    """Render FlexibleStudioComposition MP4 from a Storyboard."""
+    try:
+        return await run_in_threadpool(render_flexible_storyboard, payload)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=500, detail=f"Flexible render failed: {exc}"
         ) from exc
 
 

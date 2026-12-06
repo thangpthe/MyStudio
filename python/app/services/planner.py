@@ -17,7 +17,7 @@ from app.schemas_project import (
 
 
 def parse_imported_content(filename: str, raw_bytes: bytes) -> str:
-    """Extract UTF-8 text from .txt, .md, .json, or .docx without altering medical terms."""
+    """Extract UTF-8 text from .txt, .md, .json, .docx, or .pptx without altering terms."""
     lower = filename.lower()
     if lower.endswith(".docx"):
         with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
@@ -30,6 +30,19 @@ def parse_imported_content(filename: str, raw_bytes: bytes) -> str:
             if texts:
                 paragraphs.append("".join(texts))
         return "\n".join(paragraphs)
+
+    if lower.endswith(".pptx"):
+        slides_text: list[str] = []
+        with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
+            slide_names = sorted(
+                n for n in zf.namelist() if n.startswith("ppt/slides/slide") and n.endswith(".xml")
+            )
+            for name in slide_names:
+                root = ET.fromstring(zf.read(name))
+                parts = [el.text for el in root.iter() if el.tag.endswith("}t") and el.text]
+                if parts:
+                    slides_text.append(" ".join(parts))
+        return "\n\n".join(slides_text)
 
     text = raw_bytes.decode("utf-8", errors="replace")
     if lower.endswith(".json"):

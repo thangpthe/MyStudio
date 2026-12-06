@@ -356,3 +356,92 @@ def cancel_render_job(job_id: str) -> RenderJobRecord | None:
         )
         _JOBS[job_id] = updated
         return updated
+
+
+def render_flexible_storyboard(payload: dict[str, Any]) -> VideoRecord:
+    """Render FlexibleStudioComposition MP4 from storyboard scenes."""
+    _ensure_video_storage()
+    video_id = uuid.uuid4().hex[:12]
+    out_mp4 = VIDEO_OUTPUT_DIR / f"{video_id}.mp4"
+    api_base_url = str(payload.get("api_base_url") or "http://127.0.0.1:8000")
+    fps = int(payload.get("fps") or 30)
+    width = int(payload.get("width") or 1280)
+    height = int(payload.get("height") or 720)
+    scenes = json.loads(json.dumps(payload.get("scenes") or []))
+
+    for sc in scenes:
+        vis = sc.get("visual", {})
+        if vis.get("imageUrl"):
+            vis["imageUrl"] = _resolve_asset_url(vis["imageUrl"], api_base_url)
+        nar = sc.get("narration", {})
+        if nar.get("audioUrl"):
+            nar["audioUrl"] = _resolve_asset_url(nar["audioUrl"], api_base_url)
+
+    props = {
+        "projectName": str(payload.get("projectName") or "MyStudio"),
+        "fps": fps,
+        "scenes": scenes,
+    }
+
+    cli_entry = REMOTION_DIR / "node_modules" / "@remotion" / "cli" / "remotion-cli.js"
+    node_bin = shutil.which("node")
+    if not (node_bin and cli_entry.exists()):
+        raise RuntimeError("Node.js / Remotion CLI not found in remotion/ directory.")
+
+    props_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".json", delete=False, encoding="utf-8"
+        ) as tmp:
+            json.dump(props, tmp, ensure_ascii=False)
+            props_path = Path(tmp.name)
+
+        cmd = [
+            node_bin,
+            str(cli_entry),
+            "render",
+            "src/index.ts",
+            "FlexibleStudioComposition",
+            str(out_mp4),
+            f"--props={props_path}",
+            f"--width={width}",
+            f"--height={height}",
+            "--codec=h264",
+            "--overwrite",
+        ]
+        result = subprocess.run(
+            cmd,
+            cwd=str(REMOTION_DIR),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=900,
+        )
+        if result.returncode != 0 or not out_mp4.exists():
+            err_msg = (result.stderr or "").strip() or (result.stdout or "").strip()
+            raise RuntimeError(f"Remotion render failed: {err_msg[-1000:]}")
+    finally:
+        if props_path and props_path.exists():
+            props_path.unlink(missing_ok=True)
+
+    total_sec = round(
+        sum(float(s.get("timing", {}).get("durationSeconds", 5)) for s in scenes), 2
+    )
+    record = VideoRecord(
+        id=video_id,
+        title=str(payload.get("projectName") or f"Flexible {video_id[:6]}"),
+        duration_seconds=total_sec,
+        scene_count=len(scenes),
+        width=width,
+        height=height,
+        fps=fps,
+        size_bytes=out_mp4.stat().st_size if out_mp4.exists() else 0,
+        created_at=datetime.now(timezone.utc).isoformat(),
+        video_url=f"/video/files/{video_id}",
+    )
+    with _VIDEO_LOCK:
+        records = _read_video_index()
+        records.insert(0, record.model_dump())
+        _write_video_index(records)
+    return record

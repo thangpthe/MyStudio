@@ -772,6 +772,136 @@ export async function cancelRenderJob(jobId: string): Promise<RenderJobRecord> {
   return res.json() as Promise<RenderJobRecord>;
 }
 
+export type WorkflowStage =
+  | "input"
+  | "analysis"
+  | "planning"
+  | "approval"
+  | "script"
+  | "storyboard"
+  | "audio"
+  | "transcript"
+  | "visual"
+  | "video"
+  | "qc"
+  | "export";
+
+export type WorkflowTaskStatus =
+  | "pending"
+  | "queued"
+  | "running"
+  | "completed"
+  | "blocked"
+  | "failed"
+  | "cancelled";
+
+export interface WorkflowStageMeta {
+  stage: WorkflowStage;
+  label: string;
+  purpose: string;
+  output: string;
+}
+
+export interface WorkflowStageState {
+  stage: WorkflowStage;
+  status: WorkflowTaskStatus;
+  version: number;
+  invalidated: boolean;
+  updatedAt: string;
+  note: string;
+}
+
+export interface WorkflowTransitionLog {
+  timestamp: string;
+  stage: WorkflowStage;
+  fromStatus: WorkflowTaskStatus;
+  toStatus: WorkflowTaskStatus;
+  note: string;
+}
+
+export interface WorkflowState {
+  currentStage: WorkflowStage;
+  planApproved: boolean;
+  approvedPlanVersion: number | null;
+  stages: Record<WorkflowStage, WorkflowStageState>;
+  history: WorkflowTransitionLog[];
+}
+
+export async function fetchWorkflowStages(): Promise<WorkflowStageMeta[]> {
+  const res = await fetch(`${API_BASE_URL}/workflow/stages`);
+  if (!res.ok) throw new Error(`Failed to load stages (${res.status})`);
+  const data = (await res.json()) as { stages: WorkflowStageMeta[] };
+  return data.stages;
+}
+
+export async function fetchProjectWorkflow(
+  projectId: string
+): Promise<WorkflowState> {
+  const res = await fetch(`${API_BASE_URL}/workflow/${projectId}`);
+  if (!res.ok) throw new Error(`Failed to load workflow (${res.status})`);
+  return res.json() as Promise<WorkflowState>;
+}
+
+export async function advanceWorkflowStage(
+  projectId: string,
+  payload: { stage: WorkflowStage; status: WorkflowTaskStatus; note?: string }
+): Promise<WorkflowState> {
+  const res = await fetch(`${API_BASE_URL}/workflow/${projectId}/advance`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    let detail = `Transition failed (${res.status})`;
+    try {
+      const err = (await res.json()) as { detail?: string };
+      if (err.detail) detail = err.detail;
+    } catch {
+      // Keep fallback.
+    }
+    throw new Error(detail);
+  }
+  return res.json() as Promise<WorkflowState>;
+}
+
+export async function approveWorkflowPlan(
+  projectId: string,
+  payload: { planVersion?: number; note?: string } = {}
+): Promise<WorkflowState> {
+  const res = await fetch(
+    `${API_BASE_URL}/workflow/${projectId}/approve-plan`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }
+  );
+  if (!res.ok) {
+    let detail = `Approval failed (${res.status})`;
+    try {
+      const err = (await res.json()) as { detail?: string };
+      if (err.detail) detail = err.detail;
+    } catch {
+      // Keep fallback.
+    }
+    throw new Error(detail);
+  }
+  return res.json() as Promise<WorkflowState>;
+}
+
+export async function invalidateWorkflowFromStage(
+  projectId: string,
+  payload: { fromStage: WorkflowStage; note?: string }
+): Promise<WorkflowState> {
+  const res = await fetch(`${API_BASE_URL}/workflow/${projectId}/invalidate`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error(`Invalidation failed (${res.status})`);
+  return res.json() as Promise<WorkflowState>;
+}
+
 export async function deleteImageHistoryItem(imageId: string): Promise<void> {
   const response = await fetch(`${API_BASE_URL}/comfyui/history/${imageId}`, {
     method: "DELETE",

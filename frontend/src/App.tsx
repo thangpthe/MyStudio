@@ -10,6 +10,7 @@ import VideoPage from "./pages/VideoPage";
 import ProjectsPage from "./pages/ProjectsPage";
 import SceneEditorPage from "./pages/SceneEditorPage";
 import AssetsPage from "./pages/AssetsPage";
+import WorkflowPage from "./pages/WorkflowPage";
 
 export default function App() {
   return (
@@ -19,6 +20,7 @@ export default function App() {
           <Route index element={<StudioPage />} />
           <Route path="projects" element={<ProjectsPage />} />
           <Route path="projects/:projectId" element={<SceneEditorPage />} />
+          <Route path="workflow" element={<WorkflowPage />} />
           <Route path="assets" element={<AssetsPage />} />
           <Route path="clone" element={<ClonePage />} />
           <Route path="images" element={<ImageGenPage />} />

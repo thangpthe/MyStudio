@@ -1,4 +1,8 @@
 import { Composition } from "remotion";
+import {
+  FlexibleStudioProps,
+  FlexibleVideoComposition,
+} from "./FlexibleVideoComposition";
 import { MedicalLectureComposition } from "./MedicalLectureComposition";
 import {
   calculateLessonDurationInFrames,
@@ -100,6 +104,36 @@ export const RemotionRoot: React.FC = () => {
             fps: lesson?.fps || 30,
             width: lesson?.width || 1280,
             height: lesson?.height || 720,
+          };
+        }}
+      />
+
+      <Composition
+        id="FlexibleStudioComposition"
+        component={
+          FlexibleVideoComposition as unknown as React.FC<Record<string, unknown>>
+        }
+        durationInFrames={150}
+        fps={30}
+        width={1280}
+        height={720}
+        defaultProps={
+          {
+            projectName: "MyStudio",
+            fps: 30,
+            scenes: [],
+          } satisfies FlexibleStudioProps as unknown as Record<string, unknown>
+        }
+        calculateMetadata={({ props }) => {
+          const typed = props as unknown as FlexibleStudioProps;
+          const fps = typed.fps || 30;
+          const totalSec = (typed.scenes || []).reduce(
+            (sum, s) => sum + Math.max(1, s.timing?.durationSeconds || 5),
+            0
+          );
+          return {
+            durationInFrames: Math.max(30, Math.round(totalSec * fps)),
+            fps,
           };
         }}
       />

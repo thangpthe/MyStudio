@@ -4,6 +4,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from app.schemas_workflow import WorkflowState
+
 SceneType = Literal[
     "title",
     "section",
@@ -158,6 +160,7 @@ class ProjectModel(BaseModel):
     versions: list[ProjectVersionModel] = Field(default_factory=list)
     lessons: list[LessonModel] = Field(..., min_length=1)
     assets: list[AssetModel] = Field(default_factory=list)
+    workflow: WorkflowState | None = None
     createdAt: str
     updatedAt: str
 

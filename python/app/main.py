@@ -11,10 +11,14 @@ from app.routers import (
     health,
     history,
     planner,
+    production_planner,
     projects,
+    qc,
+    storyboard,
     transcription,
     tts,
     video,
+    workflow,
 )
 
 
@@ -45,6 +49,10 @@ def create_app() -> FastAPI:
     application.include_router(projects.router)
     application.include_router(planner.router)
     application.include_router(assets.router)
+    application.include_router(workflow.router)
+    application.include_router(production_planner.router)
+    application.include_router(storyboard.router)
+    application.include_router(qc.router)
     return application
 
 

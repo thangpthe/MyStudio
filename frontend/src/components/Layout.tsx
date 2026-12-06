@@ -7,6 +7,7 @@ import {
   Film,
   FolderKanban,
   FolderOpen,
+  GitBranch,
   Image as ImageIcon,
   Library,
   Mic2,
@@ -15,6 +16,7 @@ import {
 import { fetchHealth, HealthResponse } from "../api";
 const NAV_ITEMS = [
   { to: "/projects", label: "Dự án", icon: FolderKanban, end: false },
+  { to: "/workflow", label: "Workflow", icon: GitBranch, end: false },
   { to: "/", label: "Studio", icon: Sparkles, end: true },
   { to: "/clone", label: "Voice Clone", icon: AudioLines, end: false },
   { to: "/images", label: "Image Gen", icon: ImageIcon, end: false },
