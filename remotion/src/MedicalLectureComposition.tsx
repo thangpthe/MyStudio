@@ -82,8 +82,18 @@ export const MedicalLectureComposition: React.FC<MedicalLectureProps> = ({
       )}
 
       {lesson.audioTracks.map((track) => (
-        <Sequence key={track.id} from={track.startFrame}>
-          <Audio src={track.url} volume={track.volume} />
+        <Sequence
+          key={track.id}
+          from={track.startFrame}
+          durationInFrames={track.clipDurationInFrames ?? undefined}
+        >
+          <Audio
+            src={track.url}
+            volume={track.volume}
+            trimBefore={track.trimStartFrame ?? undefined}
+            durationInFrames={track.clipDurationInFrames ?? undefined}
+            useWebAudioApi
+          />
         </Sequence>
       ))}
 

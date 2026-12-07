@@ -115,6 +115,8 @@ class AudioTrackModel(BaseModel):
     durationSeconds: float = Field(0.0, ge=0.0)
     startFrame: int = Field(0, ge=0)
     volume: float = Field(1.0, ge=0.0, le=2.0)
+    trimStartFrame: int | None = Field(None, ge=0)
+    clipDurationInFrames: int | None = Field(None, ge=1)
 
 
 class SubtitleCueModel(BaseModel):

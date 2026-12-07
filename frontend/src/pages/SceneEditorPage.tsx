@@ -27,7 +27,6 @@ import {
   generateComfyUIImage,
   getAssetUrl,
   getComfyUIImageUrl,
-  getHistoryAudioUrl,
   getProject,
   getVideoFileUrl,
   ImageRecord,
@@ -39,8 +38,18 @@ import {
   StudioLesson,
   StudioProject,
   StudioScene,
+  StudioAudioTrack,
+  uploadAsset,
   updateProject,
 } from "../api";
+import AudioTrackManager, {
+  resolveStudioAudioUrl,
+} from "../components/AudioTrackManager";
+import SceneTimeline from "../components/editor/SceneTimeline";
+import {
+  splitAudioClip as createAudioClipSplit,
+  type AudioClipTimingPatch,
+} from "../components/editor/audioClipEditing";
 import { MedicalLectureComposition } from "../../../remotion/src/MedicalLectureComposition";
 import {
   calculateLessonDurationInFrames,
@@ -66,6 +75,14 @@ const BACKGROUNDS: StudioScene["background"][] = [
   "warm",
   "alert",
 ];
+
+const SUPPORTED_IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".webp"]);
+
+function resolveSceneImageUrl(imageUrl: string): string {
+  if (/^(?:https?:\/\/|data:)/i.test(imageUrl)) return imageUrl;
+  if (imageUrl.startsWith("/assets/files/")) return getAssetUrl(imageUrl);
+  return getComfyUIImageUrl(imageUrl);
+}
 
 function createEmptyScene(index: number): StudioScene {
   return {
@@ -98,13 +115,20 @@ export default function SceneEditorPage() {
   const [project, setProject] = useState<StudioProject | null>(null);
   const activeLessonIdx = 0;
   const [selectedSceneId, setSelectedSceneId] = useState<string>("");
+  const [selectedAudioTrackId, setSelectedAudioTrackId] = useState<
+    string | null
+  >(null);
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [projectLoadError, setProjectLoadError] = useState<string | null>(null);
 
   const [audios, setAudios] = useState<AudioRecord[]>([]);
   const [comfyImages, setComfyImages] = useState<ImageRecord[]>([]);
-  const [assetImages, setAssetImages] = useState<{ id: string; name: string; url: string }[]>([]);
+  const [assetImages, setAssetImages] = useState<
+    { id: string; name: string; filePath: string; url: string }[]
+  >([]);
+  const [assetImagesLoading, setAssetImagesLoading] = useState(true);
   const [jobs, setJobs] = useState<RenderJobRecord[]>([]);
 
   // Import & AI Planner Modal
@@ -112,9 +136,12 @@ export default function SceneEditorPage() {
   const [scriptText, setScriptText] = useState("");
   const [planning, setPlanning] = useState(false);
   const [generatingImg, setGeneratingImg] = useState(false);
+  const [uploadingImage, setUploadingImage] = useState(false);
+  const [imagePreviewFailed, setImagePreviewFailed] = useState(false);
 
   useEffect(() => {
     if (!projectId) return;
+    setSelectedAudioTrackId(null);
     void getProject(projectId)
       .then((proj) => {
         setProject(proj);
@@ -122,18 +149,41 @@ export default function SceneEditorPage() {
         if (firstScene) setSelectedSceneId(firstScene.id);
       })
       .catch((err) =>
-        setError(err instanceof Error ? err.message : "Không thể mở dự án.")
+        setProjectLoadError(
+          err instanceof Error ? err.message : "Không thể mở dự án."
+        )
       );
 
-    void fetchHistory().then((r) => setAudios(r.items)).catch(() => {});
+    void fetchHistory()
+      .then((r) => setAudios(r.items))
+      .catch((err) =>
+        setError(
+          err instanceof Error ? err.message : "Could not load audio history."
+        )
+      );
     void fetchImageHistory().then(setComfyImages).catch(() => {});
+    setAssetImagesLoading(true);
     void listAssets({ file_type: "image" })
       .then((items) =>
         setAssetImages(
-          items.map((a) => ({ id: a.id, name: a.name, url: getAssetUrl(a.filePath) }))
+          items
+            .filter((a) => !a.missing)
+            .map((a) => ({
+              id: a.id,
+              name: a.name,
+              filePath: a.filePath,
+              url: getAssetUrl(a.filePath),
+            }))
         )
       )
-      .catch(() => {});
+      .catch((err) =>
+        setError(
+          err instanceof Error
+            ? err.message
+            : "Không thể tải thư viện hình ảnh."
+        )
+      )
+      .finally(() => setAssetImagesLoading(false));
     void listRenderJobs().then(setJobs).catch(() => {});
   }, [projectId]);
 
@@ -156,6 +206,10 @@ export default function SceneEditorPage() {
     [lesson, selectedSceneId]
   );
 
+  useEffect(() => {
+    setImagePreviewFailed(false);
+  }, [selectedScene?.data.imageUrl]);
+
   const updateActiveLesson = (updater: (prev: StudioLesson) => StudioLesson) => {
     setProject((prev) => {
       if (!prev) return prev;
@@ -174,6 +228,85 @@ export default function SceneEditorPage() {
     }));
   };
 
+  const updateAudioTracks = (
+    updater: (tracks: StudioAudioTrack[]) => StudioAudioTrack[]
+  ) => {
+    updateActiveLesson((l) => ({
+      ...l,
+      audioTracks: updater(l.audioTracks ?? []),
+    }));
+  };
+
+  const reorderScenes = (fromIndex: number, toIndex: number) => {
+    updateActiveLesson((currentLesson) => {
+      if (
+        fromIndex < 0 ||
+        fromIndex >= currentLesson.scenes.length ||
+        toIndex < 0 ||
+        toIndex >= currentLesson.scenes.length ||
+        fromIndex === toIndex
+      ) {
+        return currentLesson;
+      }
+
+      const scenes = [...currentLesson.scenes];
+      const [movedScene] = scenes.splice(fromIndex, 1);
+      if (!movedScene) return currentLesson;
+      scenes.splice(toIndex, 0, movedScene);
+
+      let nextStartFrame = 0;
+      const orderedScenes = scenes.map((scene) => {
+        const orderedScene = { ...scene, startFrame: nextStartFrame };
+        nextStartFrame += Math.max(1, scene.durationInFrames);
+        return orderedScene;
+      });
+
+      return { ...currentLesson, scenes: orderedScenes };
+    });
+  };
+
+  const moveAudioTrack = (trackId: string, startFrame: number) => {
+    updateAudioTracks((tracks) =>
+      tracks.map((track) =>
+        track.id === trackId ? { ...track, startFrame } : track
+      )
+    );
+  };
+
+  const trimAudioTrack = (
+    trackId: string,
+    patch: AudioClipTimingPatch
+  ) => {
+    updateAudioTracks((tracks) =>
+      tracks.map((track) =>
+        track.id === trackId ? { ...track, ...patch } : track
+      )
+    );
+  };
+
+  const splitAudioTrack = (trackId: string, splitFrame: number) => {
+    updateAudioTracks((tracks) => {
+      const trackIndex = tracks.findIndex((track) => track.id === trackId);
+      if (trackIndex < 0 || !lesson) return tracks;
+
+      const track = tracks[trackIndex];
+      if (!track) return tracks;
+      const splitTracks = createAudioClipSplit(
+        track,
+        splitFrame,
+        lesson.fps,
+        new Set(tracks.map((item) => item.id))
+      );
+      if (!splitTracks) return tracks;
+
+      return [
+        ...tracks.slice(0, trackIndex),
+        ...splitTracks,
+        ...tracks.slice(trackIndex + 1),
+      ];
+    });
+  };
+
   const handleSave = async (note = "Manual save") => {
     if (!project) return;
     setSaving(true);
@@ -185,7 +318,16 @@ export default function SceneEditorPage() {
         lessons: project.lessons,
         versionNote: note,
       });
-      setProject(saved);
+      setProject((current) => {
+        if (!current || current.id !== saved.id) return current;
+        if (current === project) return saved;
+        return {
+          ...current,
+          currentVersion: saved.currentVersion,
+          versions: saved.versions,
+          updatedAt: saved.updatedAt,
+        };
+      });
       setSavedNotice(true);
       window.setTimeout(() => setSavedNotice(false), 2000);
     } catch (err) {
@@ -247,12 +389,58 @@ export default function SceneEditorPage() {
       setComfyImages((prev) => [img, ...prev]);
       updateSelectedScene((s) => ({
         ...s,
-        data: { ...s.data, imageUrl: getComfyUIImageUrl(img.image_url) },
+        data: { ...s.data, imageUrl: img.image_url },
       }));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Tạo ảnh ComfyUI thất bại.");
     } finally {
       setGeneratingImg(false);
+    }
+  };
+
+  const handleUploadSceneImage = async (
+    event: ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file || !selectedScene) return;
+    const targetSceneId = selectedScene.id;
+
+    const extension = file.name.slice(file.name.lastIndexOf(".")).toLowerCase();
+    if (!SUPPORTED_IMAGE_EXTENSIONS.has(extension)) {
+      setError("Chỉ hỗ trợ ảnh PNG, JPG, JPEG hoặc WEBP.");
+      return;
+    }
+
+    setUploadingImage(true);
+    setError(null);
+    try {
+      const asset = await uploadAsset(file);
+      if (asset.fileType !== "image") {
+        throw new Error("Tệp tải lên không được nhận dạng là hình ảnh.");
+      }
+
+      setAssetImages((prev) => [
+        {
+          id: asset.id,
+          name: asset.name,
+          filePath: asset.filePath,
+          url: getAssetUrl(asset.filePath),
+        },
+        ...prev.filter((item) => item.id !== asset.id),
+      ]);
+      updateActiveLesson((currentLesson) => ({
+        ...currentLesson,
+        scenes: currentLesson.scenes.map((scene) =>
+          scene.id === targetSceneId
+            ? { ...scene, data: { ...scene.data, imageUrl: asset.filePath } }
+            : scene
+        ),
+      }));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Tải hình ảnh thất bại.");
+    } finally {
+      setUploadingImage(false);
     }
   };
 
@@ -273,8 +461,16 @@ export default function SceneEditorPage() {
   if (!project || !lesson) {
     return (
       <div className="flex items-center justify-center py-20 text-slate-400 text-sm gap-2">
-        <Loader2 className="h-4 w-4 animate-spin" />
-        Đang tải Scene Editor...
+        {projectLoadError ? (
+          <p role="alert" className="text-rose-300">
+            {projectLoadError}
+          </p>
+        ) : (
+          <>
+            <Loader2 className="h-4 w-4 animate-spin" />
+            Đang tải Scene Editor...
+          </>
+        )}
       </div>
     );
   }
@@ -283,6 +479,22 @@ export default function SceneEditorPage() {
     lesson.scenes as unknown as Parameters<typeof normalizeSceneStartFrames>[0]
   );
   const totalFrames = calculateLessonDurationInFrames(normalizedScenes);
+  const selectedImageUrl = selectedScene?.data.imageUrl || "";
+  const selectedImageAsset = assetImages.find(
+    (asset) =>
+      asset.filePath === selectedImageUrl || asset.url === selectedImageUrl
+  );
+  const selectedImageValue = selectedImageAsset?.filePath || selectedImageUrl;
+  const isSelectedImageListed =
+    Boolean(selectedImageAsset) ||
+    comfyImages.some(
+      (image) =>
+        image.image_url === selectedImageUrl ||
+        getComfyUIImageUrl(image.image_url) === selectedImageUrl
+    );
+  const selectedImagePreviewUrl = selectedImageUrl
+    ? resolveSceneImageUrl(selectedImageUrl)
+    : "";
 
   const playerProps: MedicalLectureProps = {
     projectName: project.name,
@@ -293,15 +505,13 @@ export default function SceneEditorPage() {
         data: {
           ...s.data,
           imageUrl: s.data.imageUrl
-            ? s.data.imageUrl.startsWith("http")
-              ? s.data.imageUrl
-              : getComfyUIImageUrl(s.data.imageUrl)
+            ? resolveSceneImageUrl(s.data.imageUrl)
             : undefined,
         },
       })),
-      audioTracks: lesson.audioTracks.map((t) => ({
+      audioTracks: (lesson.audioTracks ?? []).map((t) => ({
         ...t,
-        url: t.url.startsWith("http") ? t.url : getHistoryAudioUrl(t.url),
+        url: resolveStudioAudioUrl(t.url),
       })),
     },
   };
@@ -433,11 +643,7 @@ export default function SceneEditorPage() {
                         onClick={(e) => {
                           e.stopPropagation();
                           if (idx === 0) return;
-                          updateActiveLesson((l) => {
-                            const arr = [...l.scenes];
-                            [arr[idx - 1], arr[idx]] = [arr[idx], arr[idx - 1]];
-                            return { ...l, scenes: arr };
-                          });
+                          reorderScenes(idx, idx - 1);
                         }}
                         className="p-0.5 text-slate-400 hover:text-white"
                       >
@@ -448,11 +654,7 @@ export default function SceneEditorPage() {
                         onClick={(e) => {
                           e.stopPropagation();
                           if (idx === lesson.scenes.length - 1) return;
-                          updateActiveLesson((l) => {
-                            const arr = [...l.scenes];
-                            [arr[idx + 1], arr[idx]] = [arr[idx], arr[idx + 1]];
-                            return { ...l, scenes: arr };
-                          });
+                          reorderScenes(idx, idx + 1);
                         }}
                         className="p-0.5 text-slate-400 hover:text-white"
                       >
@@ -514,46 +716,15 @@ export default function SceneEditorPage() {
             />
           </div>
 
-          <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3 space-y-2">
-            <div className="flex items-center justify-between text-xs">
-              <span className="font-semibold text-slate-300">
-                Audio thuyết minh
-              </span>
-              <span className="text-slate-500">
-                Tổng: {(totalFrames / lesson.fps).toFixed(1)}s ({totalFrames} frames)
-              </span>
-            </div>
-            <select
-              value={lesson.audioTracks[0]?.url || ""}
-              onChange={(e) => {
-                const url = e.target.value;
-                const found = audios.find((a) => a.audio_url === url);
-                updateActiveLesson((l) => ({
-                  ...l,
-                  audioTracks: found
-                    ? [
-                        {
-                          id: "main_audio",
-                          url: found.audio_url,
-                          title: found.title,
-                          durationSeconds: found.duration_seconds,
-                          startFrame: 0,
-                          volume: 1,
-                        },
-                      ]
-                    : [],
-                }));
-              }}
-              className="w-full rounded-lg border border-slate-800 bg-slate-900 px-3 py-1.5 text-xs text-slate-200"
-            >
-              <option value="">Không có audio</option>
-              {audios.map((a) => (
-                <option key={a.id} value={a.audio_url}>
-                  {a.title} ({a.duration_seconds.toFixed(1)}s)
-                </option>
-              ))}
-            </select>
-          </div>
+          <AudioTrackManager
+            audioHistory={audios}
+            audioTracks={lesson.audioTracks ?? []}
+            selectedAudioTrackId={selectedAudioTrackId}
+            fps={lesson.fps}
+            videoDurationSeconds={totalFrames / lesson.fps}
+            onSelectAudioTrack={setSelectedAudioTrackId}
+            onAudioTracksChange={updateAudioTracks}
+          />
         </section>
 
         {/* Right: Scene Properties */}
@@ -696,22 +867,45 @@ export default function SceneEditorPage() {
                   <label className="text-[11px] text-slate-400">
                     Hình minh họa
                   </label>
-                  <button
-                    type="button"
-                    disabled={generatingImg}
-                    onClick={() => void handleGenerateSceneIllustration()}
-                    className="inline-flex items-center gap-1 text-[11px] text-sky-400 hover:text-sky-300 cursor-pointer"
-                  >
-                    {generatingImg ? (
-                      <Loader2 className="h-3 w-3 animate-spin" />
-                    ) : (
-                      <Wand2 className="h-3 w-3" />
-                    )}
-                    Tạo bằng ComfyUI
-                  </button>
+                  <div className="flex items-center gap-3">
+                    <label
+                      className={`inline-flex items-center gap-1 text-[11px] text-sky-400 hover:text-sky-300 ${
+                        uploadingImage
+                          ? "pointer-events-none opacity-60"
+                          : "cursor-pointer"
+                      }`}
+                    >
+                      {uploadingImage ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : (
+                        <Upload className="h-3 w-3" />
+                      )}
+                      {uploadingImage ? "Đang tải..." : "Tải ảnh lên"}
+                      <input
+                        type="file"
+                        accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp"
+                        onChange={(event) => void handleUploadSceneImage(event)}
+                        disabled={uploadingImage}
+                        className="hidden"
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      disabled={generatingImg}
+                      onClick={() => void handleGenerateSceneIllustration()}
+                      className="inline-flex items-center gap-1 text-[11px] text-sky-400 hover:text-sky-300 cursor-pointer disabled:opacity-60"
+                    >
+                      {generatingImg ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : (
+                        <Wand2 className="h-3 w-3" />
+                      )}
+                      Tạo bằng ComfyUI
+                    </button>
+                  </div>
                 </div>
                 <select
-                  value={selectedScene.data.imageUrl || ""}
+                  value={selectedImageValue}
                   onChange={(e) =>
                     updateSelectedScene((s) => ({
                       ...s,
@@ -721,20 +915,71 @@ export default function SceneEditorPage() {
                   className="w-full rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-100"
                 >
                   <option value="">Không chọn ảnh</option>
-                  {comfyImages.map((img) => (
-                    <option
-                      key={img.id}
-                      value={getComfyUIImageUrl(img.image_url)}
-                    >
-                      [ComfyUI] {img.prompt.slice(0, 42)}
-                    </option>
-                  ))}
-                  {assetImages.map((a) => (
-                    <option key={a.id} value={a.url}>
-                      [Asset] {a.name}
-                    </option>
-                  ))}
+                  {selectedImageUrl && !isSelectedImageListed && (
+                    <option value={selectedImageUrl}>Ảnh hiện tại</option>
+                  )}
+                  {assetImages.length > 0 && (
+                    <optgroup label="Thư viện ảnh">
+                      {assetImages.map((asset) => (
+                        <option key={asset.id} value={asset.filePath}>
+                          {asset.name}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  {comfyImages.length > 0 && (
+                    <optgroup label="Ảnh ComfyUI">
+                      {comfyImages.map((img) => (
+                        <option
+                          key={img.id}
+                          value={img.image_url}
+                        >
+                          {img.prompt.slice(0, 42)}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
                 </select>
+                {assetImagesLoading && (
+                  <p className="text-[10px] text-slate-500">
+                    Đang tải thư viện ảnh...
+                  </p>
+                )}
+                {selectedImagePreviewUrl ? (
+                  <div className="overflow-hidden rounded-lg border border-slate-800 bg-slate-950">
+                    {imagePreviewFailed ? (
+                      <div className="flex h-32 items-center justify-center px-3 text-center text-[11px] text-rose-300">
+                        Không thể tải ảnh xem trước.
+                      </div>
+                    ) : (
+                      <img
+                        key={selectedImageUrl}
+                        src={selectedImagePreviewUrl}
+                        alt={`Hình minh họa: ${selectedScene.title}`}
+                        onError={() => setImagePreviewFailed(true)}
+                        className="h-36 w-full object-contain"
+                      />
+                    )}
+                  </div>
+                ) : (
+                  <div className="flex h-20 items-center justify-center rounded-lg border border-dashed border-slate-800 text-[11px] text-slate-500">
+                    Cảnh này chưa có ảnh.
+                  </div>
+                )}
+                {selectedImageUrl && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateSelectedScene((scene) => ({
+                        ...scene,
+                        data: { ...scene.data, imageUrl: undefined },
+                      }))
+                    }
+                    className="text-[11px] text-rose-300 hover:text-rose-200"
+                  >
+                    Xóa ảnh khỏi cảnh
+                  </button>
+                )}
               </div>
 
               <div>
@@ -758,42 +1003,19 @@ export default function SceneEditorPage() {
         </aside>
       </div>
 
-      {/* Bottom Timeline */}
-      <section className="rounded-2xl border border-slate-800 bg-slate-900/60 p-3 space-y-2">
-        <div className="flex items-center justify-between text-xs text-slate-400">
-          <span>Timeline ({lesson.scenes.length} cảnh)</span>
-          <span>Click để chọn cảnh</span>
-        </div>
-        <div className="flex gap-1.5 overflow-x-auto pb-1">
-          {normalizedScenes.map((scene, idx) => {
-            const widthPct = Math.max(
-              8,
-              Math.round((scene.durationInFrames / totalFrames) * 100)
-            );
-            const active = selectedScene?.id === scene.id;
-            return (
-              <button
-                key={scene.id}
-                type="button"
-                onClick={() => setSelectedSceneId(scene.id)}
-                style={{ minWidth: `${widthPct}%` }}
-                className={`rounded-xl px-3 py-2 text-left border transition-colors cursor-pointer ${
-                  active
-                    ? "bg-sky-500/20 border-sky-400 text-white"
-                    : "bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700"
-                }`}
-              >
-                <div className="text-[11px] font-semibold truncate">
-                  {idx + 1}. {scene.title}
-                </div>
-                <div className="text-[10px] text-slate-400">
-                  {scene.templateId} • {(scene.durationInFrames / lesson.fps).toFixed(1)}s
-                </div>
-              </button>
-            );
-          })}
-        </div>
-      </section>
+      <SceneTimeline
+        scenes={lesson.scenes}
+        audioTracks={lesson.audioTracks ?? []}
+        fps={lesson.fps}
+        selectedSceneId={selectedScene?.id ?? ""}
+        selectedAudioTrackId={selectedAudioTrackId}
+        onSelectScene={setSelectedSceneId}
+        onSelectAudioTrack={setSelectedAudioTrackId}
+        onReorderScenes={reorderScenes}
+        onMoveAudioTrack={moveAudioTrack}
+        onTrimAudioTrack={trimAudioTrack}
+        onSplitAudioTrack={splitAudioTrack}
+      />
 
       {/* Render Queue */}
       {jobs.length > 0 && (

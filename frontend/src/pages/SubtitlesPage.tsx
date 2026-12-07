@@ -25,7 +25,7 @@ type ModelSize =
   | "large-v3"
   | "large-v3-turbo";
 
-type Device = "auto" | "cpu" | "cuda";
+type Device = "cpu";
 
 type ComputeType =
   | "auto"
@@ -56,9 +56,7 @@ const LANGUAGE_OPTIONS = [
 ];
 
 const DEVICE_OPTIONS: { value: Device; label: string }[] = [
-  { value: "auto", label: "Tự động" },
   { value: "cpu", label: "CPU" },
-  { value: "cuda", label: "NVIDIA CUDA" },
 ];
 
 const COMPUTE_OPTIONS: { value: ComputeType; label: string }[] = [
@@ -165,7 +163,7 @@ export default function SubtitlesPage() {
 
   const [modelSize, setModelSize] = useState<ModelSize>("small");
   const [language, setLanguage] = useState("vi");
-  const [device, setDevice] = useState<Device>("auto");
+  const [device, setDevice] = useState<Device>("cpu");
   const [computeType, setComputeType] = useState<ComputeType>("auto");
 
   const [wordTimestamps, setWordTimestamps] = useState(true);

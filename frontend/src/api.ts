@@ -112,8 +112,12 @@ export interface TranscriptionPayload {
 }
 
 
+const DEFAULT_API_SERVER_URL = "http://127.0.0.1:8000";
+const configuredApiUrl = import.meta.env.VITE_API_URL?.replace(/\/$/, "");
+
 export const API_BASE_URL =
-  import.meta.env.VITE_API_URL?.replace(/\/$/, "") || "http://127.0.0.1:8000";
+  configuredApiUrl || (import.meta.env.DEV ? "/api" : DEFAULT_API_SERVER_URL);
+const RENDER_API_BASE_URL = configuredApiUrl || DEFAULT_API_SERVER_URL;
 
 export async function fetchHealth(): Promise<HealthResponse> {
   const response = await fetch(`${API_BASE_URL}/health`);
@@ -457,7 +461,7 @@ export async function renderRemotionVideo(
   const response = await fetch(`${API_BASE_URL}/video/render`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ ...payload, api_base_url: API_BASE_URL }),
+    body: JSON.stringify({ ...payload, api_base_url: RENDER_API_BASE_URL }),
   });
   if (!response.ok) {
     let detail = `Video render failed (${response.status})`;
@@ -554,6 +558,8 @@ export interface StudioAudioTrack {
   durationSeconds: number;
   startFrame: number;
   volume: number;
+  trimStartFrame?: number | null;
+  clipDurationInFrames?: number | null;
 }
 
 export interface StudioLesson {
@@ -752,7 +758,7 @@ export async function enqueueLectureRenderJob(payload: {
   const res = await fetch(`${API_BASE_URL}/video/jobs`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ ...payload, api_base_url: API_BASE_URL }),
+    body: JSON.stringify({ ...payload, api_base_url: RENDER_API_BASE_URL }),
   });
   if (!res.ok) throw new Error(`Failed to enqueue render (${res.status})`);
   return res.json() as Promise<RenderJobRecord>;

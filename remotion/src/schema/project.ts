@@ -145,6 +145,8 @@ export const AudioTrackSchema = z.object({
   durationSeconds: z.number().nonnegative().default(0),
   startFrame: z.number().int().min(0).default(0),
   volume: z.number().min(0).max(2).default(1),
+  trimStartFrame: z.number().int().min(0).nullable().optional(),
+  clipDurationInFrames: z.number().int().min(1).nullable().optional(),
 });
 export type AudioTrack = z.infer<typeof AudioTrackSchema>;
 
