@@ -680,6 +680,104 @@ export async function deleteProject(projectId: string): Promise<void> {
   if (!res.ok) throw new Error(`Failed to delete project (${res.status})`);
 }
 
+export interface SourceDocument {
+  id: string;
+  filename: string;
+  fileType: string;
+  extractedText: string;
+  uploadedAt: string;
+}
+
+export interface ProjectBrief {
+  projectId: string;
+  version: number;
+  ideaText: string;
+  topic: string;
+  goal: string;
+  targetAudience: string;
+  keyMessages: string[];
+  complexity: "basic" | "intermediate" | "advanced";
+  accuracyRequirement: "standard" | "high" | "strict_factual";
+  durationConstraintSeconds: number;
+  missingOrConflictingInfo: string[];
+  claims: {
+    id: string;
+    text: string;
+    classification: string;
+    sourceRef?: string | null;
+  }[];
+  sourceDocuments: SourceDocument[];
+  updatedAt: string;
+}
+
+async function readApiError(response: Response, fallback: string): Promise<Error> {
+  try {
+    const data = (await response.json()) as { detail?: string };
+    if (data.detail) return new Error(data.detail);
+  } catch {
+    // Keep the caller's fallback message.
+  }
+  return new Error(fallback);
+}
+
+export async function listProjectSources(
+  projectId: string
+): Promise<SourceDocument[]> {
+  const res = await fetch(`${API_BASE_URL}/projects/${projectId}/sources`);
+  if (!res.ok) throw await readApiError(res, `Failed to load sources (${res.status})`);
+  return res.json() as Promise<SourceDocument[]>;
+}
+
+export async function uploadProjectSource(
+  projectId: string,
+  file: File
+): Promise<SourceDocument> {
+  const formData = new FormData();
+  formData.append("file", file);
+  const res = await fetch(`${API_BASE_URL}/projects/${projectId}/sources`, {
+    method: "POST",
+    body: formData,
+  });
+  if (!res.ok) throw await readApiError(res, `Failed to upload source (${res.status})`);
+  return res.json() as Promise<SourceDocument>;
+}
+
+export async function deleteProjectSource(
+  projectId: string,
+  documentId: string
+): Promise<void> {
+  const res = await fetch(
+    `${API_BASE_URL}/projects/${projectId}/sources/${documentId}`,
+    { method: "DELETE" }
+  );
+  if (!res.ok) throw await readApiError(res, `Failed to delete source (${res.status})`);
+}
+
+export async function getProjectBrief(
+  projectId: string
+): Promise<ProjectBrief | null> {
+  const res = await fetch(`${API_BASE_URL}/production/${projectId}/brief`);
+  if (!res.ok) throw await readApiError(res, `Failed to load brief (${res.status})`);
+  return res.json() as Promise<ProjectBrief | null>;
+}
+
+export async function submitProjectBrief(
+  projectId: string,
+  payload: {
+    ideaText: string;
+    targetAudience?: string;
+    durationConstraintSeconds?: number;
+  }
+): Promise<ProjectBrief> {
+  const res = await fetch(`${API_BASE_URL}/production/${projectId}/brief`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw await readApiError(res, `Failed to generate brief (${res.status})`);
+  return res.json() as Promise<ProjectBrief>;
+}
+
 export async function importScriptFile(
   file: File
 ): Promise<{ filename: string; text: string }> {

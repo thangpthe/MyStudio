@@ -1,6 +1,7 @@
 """Remotion MP4 rendering service and video history persistence."""
 
 import json
+import math
 import shutil
 import subprocess
 import tempfile
@@ -23,6 +24,30 @@ _JOBS_LOCK = threading.Lock()
 _JOBS: dict[str, RenderJobRecord] = {}
 _JOB_PROCS: dict[str, subprocess.Popen[str]] = {}
 _CANCELLED_JOBS: set[str] = set()
+_MAX_RETAINED_JOBS = 100
+
+
+def _cleanup_output(path: Path) -> None:
+    """Remove a partial render without masking the original failure."""
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _prune_jobs_unlocked() -> None:
+    if len(_JOBS) <= _MAX_RETAINED_JOBS:
+        return
+    finished = sorted(
+        (
+            job
+            for job in _JOBS.values()
+            if job.status in {"completed", "failed", "cancelled"}
+        ),
+        key=lambda job: job.created_at,
+    )
+    for job in finished[: max(0, len(_JOBS) - _MAX_RETAINED_JOBS)]:
+        _JOBS.pop(job.job_id, None)
 
 
 def _ensure_video_storage() -> None:
@@ -114,6 +139,7 @@ def render_remotion_video(payload: VideoRenderRequest) -> VideoRecord:
         raise RuntimeError("Node.js / Remotion CLI is not installed or not on PATH.")
 
     props_path: Path | None = None
+    succeeded = False
     try:
         with tempfile.NamedTemporaryFile(
             mode="w", suffix=".json", delete=False, encoding="utf-8"
@@ -150,7 +176,10 @@ def render_remotion_video(payload: VideoRenderRequest) -> VideoRecord:
         if result.returncode != 0 or not out_mp4.exists():
             err_msg = (result.stderr or "").strip() or (result.stdout or "").strip()
             raise RuntimeError(f"Remotion render failed: {err_msg[-1000:]}")
+        succeeded = True
     finally:
+        if not succeeded:
+            _cleanup_output(out_mp4)
         if props_path and props_path.exists():
             props_path.unlink(missing_ok=True)
 
@@ -193,6 +222,51 @@ def _resolve_lesson_urls(lesson: dict[str, Any], api_base_url: str) -> dict[str,
     return resolved
 
 
+def _lesson_duration_in_frames(lesson: dict[str, Any], fps: int) -> int:
+    """Match the Remotion composition duration across visual, audio, and subtitle content."""
+    safe_fps = max(1, int(fps))
+    scenes = lesson.get("scenes", [])
+    audio_tracks = lesson.get("audioTracks", [])
+    subtitles = lesson.get("subtitles", [])
+
+    scene_end = max(
+        (
+            max(0, int(scene.get("startFrame", 0)))
+            + max(1, int(scene.get("durationInFrames", 150)))
+            for scene in scenes
+        ),
+        default=0,
+    )
+    audio_end = 0
+    for track in audio_tracks:
+        source_frames = max(
+            0,
+            math.floor(max(0.0, float(track.get("durationSeconds", 0))) * safe_fps + 0.5),
+        )
+        trim_start = max(0, int(track.get("trimStartFrame") or 0))
+        available_frames = max(0, source_frames - trim_start)
+        clip_duration = track.get("clipDurationInFrames")
+        clip_frames = (
+            available_frames
+            if clip_duration is None
+            else min(available_frames, max(0, int(clip_duration)))
+        )
+        audio_end = max(
+            audio_end,
+            max(0, int(track.get("startFrame", 0))) + clip_frames,
+        )
+
+    subtitle_end = max(
+        (
+            math.ceil(max(0.0, float(subtitle.get("end", 0))) * safe_fps)
+            for subtitle in subtitles
+        ),
+        default=0,
+    )
+    minimum_duration = 150 if not scenes else 30
+    return max(minimum_duration, scene_end, audio_end, subtitle_end)
+
+
 def render_medical_lecture(
     payload: MedicalLectureRenderRequest,
     job_id: str | None = None,
@@ -213,6 +287,7 @@ def render_medical_lecture(
         raise RuntimeError("Node.js / Remotion CLI not found in remotion/ directory.")
 
     props_path: Path | None = None
+    succeeded = False
     try:
         with tempfile.NamedTemporaryFile(
             mode="w", suffix=".json", delete=False, encoding="utf-8"
@@ -244,21 +319,28 @@ def render_medical_lecture(
         )
         if job_id:
             _JOB_PROCS[job_id] = proc
-        stdout, stderr = proc.communicate(timeout=900)
+        try:
+            stdout, stderr = proc.communicate(timeout=900)
+        except subprocess.TimeoutExpired as exc:
+            proc.kill()
+            proc.communicate()
+            raise RuntimeError("Remotion render timed out.") from exc
         if job_id and job_id in _CANCELLED_JOBS:
-            out_mp4.unlink(missing_ok=True)
             raise RuntimeError("Render cancelled by user.")
         if proc.returncode != 0 or not out_mp4.exists():
             err_msg = (stderr or "").strip() or (stdout or "").strip()
             raise RuntimeError(f"Remotion render failed: {err_msg[-1000:]}")
+        succeeded = True
     finally:
+        if not succeeded:
+            _cleanup_output(out_mp4)
         if job_id:
             _JOB_PROCS.pop(job_id, None)
         if props_path and props_path.exists():
             props_path.unlink(missing_ok=True)
 
     scenes = lesson.get("scenes", [])
-    total_frames = sum(max(1, int(s.get("durationInFrames", 150))) for s in scenes)
+    total_frames = _lesson_duration_in_frames(lesson, fps)
     duration_seconds = round(total_frames / max(1, fps), 2)
     size_bytes = out_mp4.stat().st_size if out_mp4.exists() else 0
 
@@ -299,6 +381,7 @@ def create_render_job(payload: MedicalLectureRenderRequest) -> RenderJobRecord:
     )
     with _JOBS_LOCK:
         _JOBS[job_id] = job
+        _prune_jobs_unlocked()
 
     def _worker() -> None:
         with _JOBS_LOCK:
@@ -306,6 +389,7 @@ def create_render_job(payload: MedicalLectureRenderRequest) -> RenderJobRecord:
                 _JOBS[job_id] = _JOBS[job_id].model_copy(
                     update={"status": "cancelled", "updated_at": datetime.now(timezone.utc).isoformat()}
                 )
+                _CANCELLED_JOBS.discard(job_id)
                 return
             _JOBS[job_id] = _JOBS[job_id].model_copy(
                 update={"status": "rendering", "updated_at": datetime.now(timezone.utc).isoformat()}
@@ -320,6 +404,8 @@ def create_render_job(payload: MedicalLectureRenderRequest) -> RenderJobRecord:
                         "updated_at": datetime.now(timezone.utc).isoformat(),
                     }
                 )
+                _prune_jobs_unlocked()
+                _CANCELLED_JOBS.discard(job_id)
         except Exception as exc:
             status = "cancelled" if job_id in _CANCELLED_JOBS else "failed"
             with _JOBS_LOCK:
@@ -330,6 +416,8 @@ def create_render_job(payload: MedicalLectureRenderRequest) -> RenderJobRecord:
                         "updated_at": datetime.now(timezone.utc).isoformat(),
                     }
                 )
+                _prune_jobs_unlocked()
+                _CANCELLED_JOBS.discard(job_id)
 
     threading.Thread(target=_worker, daemon=True).start()
     return job
@@ -389,6 +477,7 @@ def render_flexible_storyboard(payload: dict[str, Any]) -> VideoRecord:
         raise RuntimeError("Node.js / Remotion CLI not found in remotion/ directory.")
 
     props_path: Path | None = None
+    succeeded = False
     try:
         with tempfile.NamedTemporaryFile(
             mode="w", suffix=".json", delete=False, encoding="utf-8"
@@ -421,7 +510,10 @@ def render_flexible_storyboard(payload: dict[str, Any]) -> VideoRecord:
         if result.returncode != 0 or not out_mp4.exists():
             err_msg = (result.stderr or "").strip() or (result.stdout or "").strip()
             raise RuntimeError(f"Remotion render failed: {err_msg[-1000:]}")
+        succeeded = True
     finally:
+        if not succeeded:
+            _cleanup_output(out_mp4)
         if props_path and props_path.exists():
             props_path.unlink(missing_ok=True)
 

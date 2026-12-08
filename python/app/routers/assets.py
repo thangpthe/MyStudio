@@ -35,7 +35,11 @@ async def upload_asset(
     project_id: Annotated[str | None, Form()] = None,
 ) -> dict:
     """Import an image, SVG, audio, or video asset."""
-    raw = await file.read()
+    if file.size is not None and file.size > asset_service.MAX_ASSET_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="Asset files must be 500 MiB or smaller.")
+    raw = await file.read(asset_service.MAX_ASSET_UPLOAD_BYTES + 1)
+    if len(raw) > asset_service.MAX_ASSET_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="Asset files must be 500 MiB or smaller.")
     if not raw:
         raise HTTPException(status_code=400, detail="Uploaded asset is empty.")
     tag_list = [t.strip() for t in tags.split(",") if t.strip()]
@@ -80,6 +84,17 @@ def duplicate_one_asset(asset_id: str) -> dict:
 @router.delete("/{asset_id}")
 def delete_one_asset(asset_id: str) -> dict[str, str]:
     """Delete an asset."""
+    target = next(
+        (item for item in asset_service.list_assets() if item.get("id") == asset_id),
+        None,
+    )
+    if target is None:
+        raise HTTPException(status_code=404, detail="Asset not found.")
+    if asset_service.is_asset_referenced(asset_id, str(target.get("storedName", ""))):
+        raise HTTPException(
+            status_code=409,
+            detail="Asset is still referenced by a project and cannot be deleted.",
+        )
     if not asset_service.delete_asset(asset_id):
         raise HTTPException(status_code=404, detail="Asset not found.")
     return {"status": "deleted", "id": asset_id}

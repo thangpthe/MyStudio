@@ -1,13 +1,11 @@
 import { useEffect, useState } from "react";
-import { NavLink, Outlet } from "react-router-dom";
+import { NavLink, Outlet, useLocation } from "react-router-dom";
 import {
   AudioLines,
   AudioWaveform,
   Captions,
-  Film,
   FolderKanban,
   FolderOpen,
-  GitBranch,
   Image as ImageIcon,
   Library,
   Mic2,
@@ -16,11 +14,9 @@ import {
 import { fetchHealth, HealthResponse } from "../api";
 const NAV_ITEMS = [
   { to: "/projects", label: "Dự án", icon: FolderKanban, end: false },
-  { to: "/workflow", label: "Workflow", icon: GitBranch, end: false },
-  { to: "/", label: "Studio", icon: Sparkles, end: true },
+  { to: "/studio", label: "Studio", icon: Sparkles, end: true },
   { to: "/clone", label: "Voice Clone", icon: AudioLines, end: false },
   { to: "/images", label: "Image Gen", icon: ImageIcon, end: false },
-  { to: "/video", label: "Video Studio", icon: Film, end: false },
   { to: "/assets", label: "Tài nguyên", icon: FolderOpen, end: false },
   { to: "/library", label: "Audio Library", icon: Library, end: false },
   { to: "/voices", label: "Voices", icon: Mic2, end: false },
@@ -28,6 +24,8 @@ const NAV_ITEMS = [
 ];
 
 export default function Layout() {
+  const location = useLocation();
+  const isEditorRoute = location.pathname.startsWith("/projects/");
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [online, setOnline] = useState<boolean>(false);
 
@@ -68,7 +66,6 @@ export default function Layout() {
               <p className="text-xs text-slate-400">Local Neural TTS</p>
             </div>
           </div>
-
           <nav className="flex md:flex-col gap-1.5 overflow-x-auto">
             {NAV_ITEMS.map(({ to, label, icon: Icon, end }) => (
               <NavLink
@@ -117,8 +114,8 @@ export default function Layout() {
         </div>
       </aside>
 
-      <main className="flex-1 overflow-y-auto">
-        <div className="max-w-5xl mx-auto p-5 md:p-8">
+      <main className={`flex-1 overflow-y-auto ${isEditorRoute ? "min-h-0" : ""}`}>
+        <div className={isEditorRoute ? "h-full w-full p-3 md:p-4" : "max-w-5xl mx-auto p-5 md:p-8"}>
           <Outlet />
         </div>
       </main>

@@ -8,6 +8,10 @@ import {
   SCENE_TYPES,
   TEMPLATE_IDS,
 } from "../src/schema/project.ts";
+import type { Scene } from "../src/schema/project.ts";
+
+const testScene = (startFrame: number, durationInFrames: number) =>
+  ({ startFrame, durationInFrames } as Scene);
 
 test("supports all 12 required scene types and 8 core templates", () => {
   assert.equal(SCENE_TYPES.length, 12);
@@ -105,4 +109,26 @@ test("rejects invalid scene duration below 15 frames", () => {
       updatedAt: "2026-12-06T00:00:00Z",
     })
   );
+});
+
+test("composition duration includes audio and subtitle content after visuals", () => {
+  const scenes = [testScene(0, 90)];
+  const audioTracks = [
+    {
+      id: "audio",
+      url: "audio.wav",
+      durationSeconds: 8,
+      startFrame: 120,
+      volume: 1,
+      trimStartFrame: 30,
+      clipDurationInFrames: 90,
+    },
+  ];
+  const subtitles = [{ start: 1, end: 12.01, text: "Long subtitle" }];
+  assert.equal(calculateLessonDurationInFrames(scenes, audioTracks, subtitles, 30), 361);
+});
+
+test("composition duration preserves the historical empty-project minimum", () => {
+  assert.equal(calculateLessonDurationInFrames([], [], [], 30), 150);
+  assert.equal(calculateLessonDurationInFrames([testScene(45, 30)], [], [], 30), 75);
 });

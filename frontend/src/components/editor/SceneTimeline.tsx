@@ -35,10 +35,12 @@ interface SceneTimelineProps {
   onMoveAudioTrack: (trackId: string, startFrame: number) => void;
   onTrimAudioTrack: (trackId: string, patch: AudioClipTimingPatch) => void;
   onSplitAudioTrack: (trackId: string, splitFrame: number) => void;
+  onMoveScene: (sceneId: string, startFrame: number) => void;
+  onResizeScene: (sceneId: string, durationInFrames: number) => void;
+  onDropImage: (image: { imageUrl: string; title: string }, startFrame: number) => void;
 }
 
 const LABEL_WIDTH = 104;
-const MIN_CLIP_WIDTH = 72;
 
 interface AudioDragState {
   trackId: string;
@@ -57,6 +59,32 @@ interface AudioTrimState {
 interface SplitSelection {
   trackId: string;
   frame: number;
+}
+
+export function sceneClipGeometry(
+  startFrame: number,
+  durationInFrames: number,
+  fps: number
+): { left: number; width: number } {
+  const safeFps = Math.max(1, fps);
+  return {
+    left: Math.max(0, startFrame) / safeFps * AUDIO_TIMELINE_PIXELS_PER_SECOND,
+    width: Math.max(1, durationInFrames) / safeFps * AUDIO_TIMELINE_PIXELS_PER_SECOND,
+  };
+}
+
+interface SceneMoveState {
+  sceneId: string;
+  pointerId: number;
+  pointerStartX: number;
+  startFrame: number;
+}
+
+interface SceneResizeState {
+  sceneId: string;
+  pointerId: number;
+  pointerStartX: number;
+  durationInFrames: number;
 }
 
 export function audioStartFrameFromPointer(
@@ -81,6 +109,9 @@ export default function SceneTimeline({
   onMoveAudioTrack,
   onTrimAudioTrack,
   onSplitAudioTrack,
+  onMoveScene,
+  onResizeScene,
+  onDropImage,
 }: SceneTimelineProps) {
   const [draggingSceneId, setDraggingSceneId] = useState<string | null>(null);
   const [audioDrag, setAudioDrag] = useState<AudioDragState | null>(null);
@@ -90,6 +121,9 @@ export default function SceneTimeline({
   const [sceneInsertionIndex, setSceneInsertionIndex] = useState<number | null>(
     null
   );
+  const [snapEnabled, setSnapEnabled] = useState(true);
+  const [sceneMove, setSceneMove] = useState<SceneMoveState | null>(null);
+  const [sceneResize, setSceneResize] = useState<SceneResizeState | null>(null);
   const suppressSceneClickRef = useRef(false);
   const suppressAudioClickRef = useRef(false);
   const audioClipRefs = useRef(new Map<string, HTMLDivElement>());
@@ -102,29 +136,25 @@ export default function SceneTimeline({
   }, [selectedAudioTrackId]);
 
   const sceneClips = useMemo(() => {
-    let cursor = 0;
-
     return scenes.map((scene, index) => {
       const duration = Math.max(1, scene.durationInFrames) / fps;
+      const geometry = sceneClipGeometry(scene.startFrame, scene.durationInFrames, fps);
       const clip = {
         scene,
         index,
-        startSeconds: cursor,
+        startSeconds: Math.max(0, scene.startFrame) / Math.max(1, fps),
+        left: geometry.left,
         durationSeconds: duration,
-        width: Math.max(
-          MIN_CLIP_WIDTH,
-          duration * AUDIO_TIMELINE_PIXELS_PER_SECOND
-        ),
+        width: geometry.width,
       };
 
-      cursor += duration;
       return clip;
     });
   }, [scenes, fps]);
 
   const totalDuration = useMemo(() => {
     const sceneDuration = scenes.reduce(
-      (sum, scene) => sum + Math.max(1, scene.durationInFrames) / fps,
+      (max, scene) => Math.max(max, (Math.max(0, scene.startFrame) + Math.max(1, scene.durationInFrames)) / Math.max(1, fps)),
       0
     );
 
@@ -141,19 +171,32 @@ export default function SceneTimeline({
     return Math.max(10, sceneDuration, audioDuration);
   }, [scenes, audioTracks, fps]);
 
-  const sceneTrackWidth = sceneClips.reduce(
-    (sum, clip) => sum + clip.width,
-    0
+  const sceneTrackWidth = useMemo(
+    () => sceneClips.reduce((max, clip) => Math.max(max, clip.startSeconds * AUDIO_TIMELINE_PIXELS_PER_SECOND + clip.width), 0),
+    [sceneClips]
   );
 
-  const timelineWidth = Math.max(
-    totalDuration * AUDIO_TIMELINE_PIXELS_PER_SECOND,
-    sceneTrackWidth
+  const frameFromPointer = (clientX: number, laneLeft: number) => {
+    const raw = Math.max(0, Math.round(((clientX - laneLeft) * Math.max(1, fps)) / AUDIO_TIMELINE_PIXELS_PER_SECOND));
+    return snapEnabled ? Math.round(raw / Math.max(1, Math.round(fps / 2))) * Math.max(1, Math.round(fps / 2)) : raw;
+  };
+
+  const timelineWidth = useMemo(
+    () =>
+      Math.max(
+        totalDuration * AUDIO_TIMELINE_PIXELS_PER_SECOND,
+        sceneTrackWidth
+      ),
+    [sceneTrackWidth, totalDuration]
   );
 
-  const rulerTicks = Array.from(
-    { length: Math.floor(totalDuration / 5) + 1 },
-    (_, index) => index * 5
+  const rulerTicks = useMemo(
+    () =>
+      Array.from(
+        { length: Math.floor(totalDuration / 5) + 1 },
+        (_, index) => index * 5
+      ),
+    [totalDuration]
   );
 
   const handleSceneDragStart = (
@@ -374,6 +417,66 @@ export default function SceneTimeline({
     );
   };
 
+  const handleImageDragOver = (event: DragEvent<HTMLDivElement>) => {
+    if (!event.dataTransfer.types.includes("application/x-mystudio-image")) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+  };
+
+  const handleImageDrop = (event: DragEvent<HTMLDivElement>) => {
+    const raw = event.dataTransfer.getData("application/x-mystudio-image");
+    if (!raw) return;
+    event.preventDefault();
+    try {
+      const image = JSON.parse(raw) as { imageUrl?: string; title?: string };
+      if (!image.imageUrl) return;
+      const rect = event.currentTarget.getBoundingClientRect();
+      onDropImage({ imageUrl: image.imageUrl, title: image.title || "Image" }, frameFromPointer(event.clientX, rect.left));
+    } catch {
+      // Ignore malformed external drag payloads.
+    }
+  };
+
+  const handleSceneMoveStart = (event: ReactPointerEvent<HTMLElement>, scene: StudioScene) => {
+    const target = event.target instanceof Element ? event.target : null;
+    if (event.button !== 0 || !target?.closest("[data-scene-move-handle]") || target.closest("[data-scene-resize-handle]")) return;
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    setSceneMove({ sceneId: scene.id, pointerId: event.pointerId, pointerStartX: event.clientX, startFrame: Math.max(0, scene.startFrame) });
+  };
+
+  const handleSceneMove = (event: ReactPointerEvent<HTMLDivElement>, laneLeft: number) => {
+    if (!sceneMove || sceneMove.pointerId !== event.pointerId) return;
+    const delta = frameFromPointer(event.clientX, laneLeft) - frameFromPointer(sceneMove.pointerStartX, laneLeft);
+    onMoveScene(sceneMove.sceneId, Math.max(0, sceneMove.startFrame + delta));
+  };
+
+  const handleSceneMoveEnd = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (!sceneMove || sceneMove.pointerId !== event.pointerId) return;
+    setSceneMove(null);
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+  };
+
+  const handleSceneResizeStart = (event: ReactPointerEvent<HTMLButtonElement>, scene: StudioScene) => {
+    event.preventDefault();
+    event.stopPropagation();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    setSceneResize({ sceneId: scene.id, pointerId: event.pointerId, pointerStartX: event.clientX, durationInFrames: Math.max(1, scene.durationInFrames) });
+  };
+
+  const handleSceneResizeMove = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    if (!sceneResize || sceneResize.pointerId !== event.pointerId) return;
+    const delta = Math.round(((event.clientX - sceneResize.pointerStartX) * Math.max(1, fps)) / AUDIO_TIMELINE_PIXELS_PER_SECOND);
+    const next = Math.max(Math.round(fps / 2), sceneResize.durationInFrames + delta);
+    onResizeScene(sceneResize.sceneId, snapEnabled ? Math.round(next / Math.max(1, Math.round(fps / 2))) * Math.max(1, Math.round(fps / 2)) : next);
+  };
+
+  const handleSceneResizeEnd = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    if (!sceneResize || sceneResize.pointerId !== event.pointerId) return;
+    setSceneResize(null);
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+  };
+
   const handleAudioDrop = (
     event: DragEvent<HTMLDivElement>,
     trackId: string
@@ -420,9 +523,12 @@ export default function SceneTimeline({
         <span className="text-[10px] text-slate-400">
           {totalDuration.toFixed(1)}s • {fps} FPS
         </span>
+        <button type="button" onClick={() => setSnapEnabled((value) => !value)} aria-pressed={snapEnabled} className={`rounded-md border px-2 py-1 text-[10px] font-semibold ${snapEnabled ? "border-sky-400/50 bg-sky-500/15 text-sky-200" : "border-slate-700 text-slate-500"}`}>
+          Snap {snapEnabled ? "ON" : "OFF"}
+        </button>
       </div>
 
-      <div className="max-h-[28rem] overflow-auto overscroll-contain rounded-xl border border-slate-800 bg-slate-950">
+      <div className="max-h-112 overflow-auto overscroll-contain rounded-xl border border-slate-800 bg-slate-950">
         <div
           className="min-w-max"
           style={{ width: LABEL_WIDTH + timelineWidth }}
@@ -469,11 +575,13 @@ export default function SceneTimeline({
             </div>
 
             <div
-              className="relative flex items-stretch gap-1 py-2"
+              className="relative min-h-[4.25rem] py-2"
               style={{ width: timelineWidth }}
+              onDragOver={handleImageDragOver}
+              onDrop={handleImageDrop}
             >
               {sceneClips.length === 0 ? (
-                <div className="flex h-17 w-full items-center px-3 text-[10px] text-slate-500">
+                <div className="pointer-events-none absolute inset-0 flex items-center px-3 text-[10px] text-slate-500">
                   No scenes yet. Add a scene to begin.
                 </div>
               ) : (
@@ -508,6 +616,13 @@ export default function SceneTimeline({
                           suppressSceneClickRef.current = false;
                         }
                       }}
+                      onPointerDownCapture={(event) => handleSceneMoveStart(event, clip.scene)}
+                      onPointerMove={(event) => {
+                        const lane = event.currentTarget.parentElement;
+                        if (lane) handleSceneMove(event, lane.getBoundingClientRect().left);
+                      }}
+                      onPointerUp={handleSceneMoveEnd}
+                      onPointerCancel={handleSceneMoveEnd}
                       onClick={() => {
                         if (suppressSceneClickRef.current) {
                           suppressSceneClickRef.current = false;
@@ -526,7 +641,7 @@ export default function SceneTimeline({
                       aria-pressed={active}
                       aria-label={`Scene ${clip.index + 1}: ${clip.scene.title}`}
                       title={`${clip.scene.title} • ${clip.durationSeconds.toFixed(1)}s`}
-                      className={`group relative h-17 shrink-0 overflow-hidden rounded-lg border text-left transition ${
+                      className={`group relative h-17 shrink-0 overflow-hidden rounded-none border text-left transition ${
                         active
                           ? "border-sky-400 bg-sky-500/20 ring-1 ring-sky-400/40"
                           : "border-slate-700 bg-slate-800 hover:border-slate-500"
@@ -535,7 +650,7 @@ export default function SceneTimeline({
                           ? "opacity-40"
                           : "opacity-100"
                       } cursor-grab active:cursor-grabbing focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-300`}
-                      style={{ width: clip.width }}
+                      style={{ width: clip.width, left: clip.left, position: "absolute" }}
                     >
                       {hasImage && (
                         <div
@@ -570,7 +685,9 @@ export default function SceneTimeline({
                           <span className="truncate text-[10px] font-semibold text-white">
                             {clip.index + 1}. {clip.scene.title}
                           </span>
-                          <GripVertical className="h-3 w-3 shrink-0 text-slate-400 opacity-60" />
+                          <button type="button" data-scene-move-handle="true" aria-label={`Move ${clip.scene.title}`} className="cursor-grab rounded text-slate-400 opacity-60 hover:text-white">
+                            <GripVertical className="h-3 w-3" />
+                          </button>
                         </div>
 
                         <div className="flex items-center justify-between gap-1">
@@ -582,6 +699,16 @@ export default function SceneTimeline({
                           </span>
                         </div>
                       </div>
+                      <button
+                        type="button"
+                        data-scene-resize-handle="true"
+                        aria-label={`Resize ${clip.scene.title}`}
+                        className="absolute inset-y-0 right-0 z-30 w-2 cursor-ew-resize bg-sky-300/20 opacity-0 transition group-hover:opacity-100"
+                        onPointerDown={(event) => handleSceneResizeStart(event, clip.scene)}
+                        onPointerMove={handleSceneResizeMove}
+                        onPointerUp={handleSceneResizeEnd}
+                        onPointerCancel={handleSceneResizeEnd}
+                      />
                     </div>
                   );
                 })

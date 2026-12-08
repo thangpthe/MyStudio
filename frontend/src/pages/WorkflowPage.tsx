@@ -1,298 +1,43 @@
-import { useEffect, useState } from "react";
-import {
-  CheckCircle2,
-  GitBranch,
-  Loader2,
-  Lock,
-  RotateCcw,
-  ShieldCheck,
-} from "lucide-react";
-import {
-  advanceWorkflowStage,
-  approveWorkflowPlan,
-  fetchProjectWorkflow,
-  fetchWorkflowStages,
-  invalidateWorkflowFromStage,
-  listProjects,
-  ProjectSummary,
-  WorkflowStage,
-  WorkflowStageMeta,
-  WorkflowState,
-  WorkflowTaskStatus,
-} from "../api";
+import { useEffect, useMemo, useState } from "react";
+import { ArrowLeft, ArrowRight, Check, CheckCircle2, GitBranch, Info, Loader2, Lock, RotateCcw, ShieldCheck } from "lucide-react";
+import { advanceWorkflowStage, approveWorkflowPlan, fetchProjectWorkflow, fetchWorkflowStages, invalidateWorkflowFromStage, listProjects, ProjectSummary, WorkflowStage, WorkflowStageMeta, WorkflowState, WorkflowTaskStatus } from "../api";
 
-const STATUS_STYLE: Record<WorkflowTaskStatus, string> = {
-  pending: "bg-slate-800 text-slate-300 border-slate-700",
-  queued: "bg-indigo-500/15 text-indigo-300 border-indigo-500/30",
-  running: "bg-sky-500/15 text-sky-300 border-sky-500/30",
-  completed: "bg-emerald-500/15 text-emerald-300 border-emerald-500/30",
-  blocked: "bg-amber-500/10 text-amber-300 border-amber-500/25",
-  failed: "bg-rose-500/15 text-rose-300 border-rose-500/30",
-  cancelled: "bg-slate-800 text-slate-400 border-slate-700",
-};
+const STATUS_STYLE: Record<WorkflowTaskStatus, string> = { pending: "bg-slate-800 text-slate-300 border-slate-700", queued: "bg-indigo-500/15 text-indigo-300 border-indigo-500/30", running: "bg-sky-500/15 text-sky-300 border-sky-500/30", completed: "bg-emerald-500/15 text-emerald-300 border-emerald-500/30", blocked: "bg-amber-500/10 text-amber-300 border-amber-500/25", failed: "bg-rose-500/15 text-rose-300 border-rose-500/30", cancelled: "bg-slate-800 text-slate-400 border-slate-700" };
+const DEPENDENCIES: Partial<Record<WorkflowStage, WorkflowStage[]>> = { analysis: ["input"], planning: ["analysis"], approval: ["planning"], script: ["approval"], storyboard: ["script"], audio: ["script"], transcript: ["audio"], visual: ["storyboard"], video: ["storyboard", "audio", "visual"], qc: ["video"], export: ["qc"] };
+const statusLabel = (status: WorkflowTaskStatus) => status.replace("_", " ");
 
 export default function WorkflowPage() {
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [selectedProjectId, setSelectedProjectId] = useState("");
   const [stagesMeta, setStagesMeta] = useState<WorkflowStageMeta[]>([]);
   const [workflow, setWorkflow] = useState<WorkflowState | null>(null);
+  const [selectedStage, setSelectedStage] = useState<WorkflowStage>("input");
   const [loading, setLoading] = useState(true);
   const [busyStage, setBusyStage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    void Promise.all([listProjects(), fetchWorkflowStages()])
-      .then(([projList, meta]) => {
-        setProjects(projList);
-        setStagesMeta(meta);
-        if (projList.length > 0) {
-          setSelectedProjectId(projList[0].id);
-        } else {
-          setLoading(false);
-        }
-      })
-      .catch((err) => {
-        setError(err instanceof Error ? err.message : "Không thể tải workflow.");
-        setLoading(false);
-      });
-  }, []);
+  useEffect(() => { void Promise.all([listProjects(), fetchWorkflowStages()]).then(([items, meta]) => { setProjects(items); setStagesMeta(meta); if (items.length) setSelectedProjectId(items[0].id); else setLoading(false); }).catch((err) => { setError(err instanceof Error ? err.message : "Unable to load workflow."); setLoading(false); }); }, []);
+  useEffect(() => { if (!selectedProjectId) return; setLoading(true); setError(null); void fetchProjectWorkflow(selectedProjectId).then((next) => { setWorkflow(next); setSelectedStage(next.currentStage); }).catch((err) => setError(err instanceof Error ? err.message : "Unable to load workflow state.")).finally(() => setLoading(false)); }, [selectedProjectId]);
 
-  useEffect(() => {
-    if (!selectedProjectId) return;
-    setLoading(true);
-    setError(null);
-    void fetchProjectWorkflow(selectedProjectId)
-      .then(setWorkflow)
-      .catch((err) =>
-        setError(err instanceof Error ? err.message : "Không thể tải trạng thái.")
-      )
-      .finally(() => setLoading(false));
-  }, [selectedProjectId]);
+  const selectedMeta = stagesMeta.find((meta) => meta.stage === selectedStage);
+  const selectedState = workflow?.stages[selectedStage];
+  const completedCount = workflow ? Object.values(workflow.stages).filter((stage) => stage.status === "completed").length : 0;
+  const progress = stagesMeta.length ? Math.round((completedCount / stagesMeta.length) * 100) : 0;
+  const selectedIndex = Math.max(0, stagesMeta.findIndex((meta) => meta.stage === selectedStage));
+  const nextMeta = stagesMeta[selectedIndex + 1];
+  const previousMeta = stagesMeta[selectedIndex - 1];
+  const dependencyMessage = useMemo(() => { if (!workflow || !selectedState || selectedState.status !== "blocked") return null; if (selectedStage === "approval") return "Complete Planning before approving the Production Plan."; const missing = (DEPENDENCIES[selectedStage] ?? []).filter((stage) => workflow.stages[stage]?.status !== "completed"); return missing.length ? `Complete ${missing.join(", ")} before continuing.` : "Complete the preceding step before continuing."; }, [selectedStage, selectedState, workflow]);
 
-  const handleAdvance = async (
-    stage: WorkflowStage,
-    status: WorkflowTaskStatus
-  ) => {
-    if (!selectedProjectId) return;
-    setBusyStage(stage);
-    setError(null);
-    try {
-      const updated = await advanceWorkflowStage(selectedProjectId, {
-        stage,
-        status,
-        note: `Updated to ${status}`,
-      });
-      setWorkflow(updated);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Chuyển bước thất bại.");
-    } finally {
-      setBusyStage(null);
-    }
-  };
+  const transition = async (stage: WorkflowStage, status: WorkflowTaskStatus) => { if (!selectedProjectId) return; setBusyStage(stage); setError(null); try { setWorkflow(await advanceWorkflowStage(selectedProjectId, { stage, status, note: `Updated to ${status}` })); } catch (err) { setError(err instanceof Error ? err.message : "Workflow transition failed."); } finally { setBusyStage(null); } };
+  const approve = async () => { if (!selectedProjectId) return; setBusyStage("approval"); setError(null); try { setWorkflow(await approveWorkflowPlan(selectedProjectId, { planVersion: (workflow?.approvedPlanVersion ?? 0) + 1, note: "Production Plan approved by user" })); } catch (err) { setError(err instanceof Error ? err.message : "Unable to approve the Production Plan."); } finally { setBusyStage(null); } };
+  const invalidate = async (stage: WorkflowStage) => { if (!selectedProjectId) return; setBusyStage(stage); setError(null); try { setWorkflow(await invalidateWorkflowFromStage(selectedProjectId, { fromStage: stage, note: `Changed from ${stage}` })); } catch (err) { setError(err instanceof Error ? err.message : "Unable to invalidate downstream stages."); } finally { setBusyStage(null); } };
 
-  const handleApprovePlan = async () => {
-    if (!selectedProjectId) return;
-    setBusyStage("approval");
-    setError(null);
-    try {
-      const updated = await approveWorkflowPlan(selectedProjectId, {
-        planVersion: (workflow?.approvedPlanVersion ?? 0) + 1,
-        note: "Người dùng đã phê duyệt Production Plan",
-      });
-      setWorkflow(updated);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Không thể duyệt kế hoạch.");
-    } finally {
-      setBusyStage(null);
-    }
-  };
-
-  const handleInvalidate = async (stage: WorkflowStage) => {
-    if (!selectedProjectId) return;
-    setBusyStage(stage);
-    setError(null);
-    try {
-      const updated = await invalidateWorkflowFromStage(selectedProjectId, {
-        fromStage: stage,
-        note: `Thay đổi từ bước ${stage}`,
-      });
-      setWorkflow(updated);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Không thể invalidate.");
-    } finally {
-      setBusyStage(null);
-    }
-  };
-
-  return (
-    <div className="space-y-6">
-      <header className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3">
-        <div>
-          <h2 className="text-2xl font-bold tracking-tight text-white flex items-center gap-2">
-            <GitBranch className="h-6 w-6 text-sky-400" />
-            Workflow Orchestrator
-          </h2>
-          <p className="text-sm text-slate-400 mt-1">
-            Quản lý quy trình 12 bước, Approval Gate và kiểm soát dependency
-            từng dự án.
-          </p>
-        </div>
-
-        <select
-          value={selectedProjectId}
-          onChange={(e) => setSelectedProjectId(e.target.value)}
-          className="rounded-xl border border-slate-800 bg-slate-900 px-3.5 py-2 text-sm text-slate-100"
-        >
-          {projects.length === 0 ? (
-            <option value="">Chưa có dự án</option>
-          ) : (
-            projects.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name} (v{p.currentVersion})
-              </option>
-            ))
-          )}
-        </select>
-      </header>
-
-      {error && (
-        <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-sm text-rose-200">
-          {error}
-        </div>
-      )}
-
-      {loading ? (
-        <div className="flex items-center justify-center py-14 text-slate-400 gap-2 text-sm">
-          <Loader2 className="h-4 w-4 animate-spin" />
-          Đang tải workflow...
-        </div>
-      ) : !workflow ? (
-        <div className="rounded-2xl border border-dashed border-slate-800 bg-slate-900/30 p-10 text-center text-sm text-slate-400">
-          Hãy tạo một dự án ở tab Dự án để theo dõi workflow.
-        </div>
-      ) : (
-        <>
-          <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-4 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-3">
-              {workflow.planApproved ? (
-                <ShieldCheck className="h-5 w-5 text-emerald-400" />
-              ) : (
-                <Lock className="h-5 w-5 text-amber-400" />
-              )}
-              <div>
-                <p className="text-sm font-semibold text-white">
-                  {workflow.planApproved
-                    ? `Production Plan đã được duyệt (v${workflow.approvedPlanVersion})`
-                    : "Approval Gate: Chưa duyệt Production Plan"}
-                </p>
-                <p className="text-xs text-slate-400">
-                  Bước hiện tại: <strong className="text-sky-300">{workflow.currentStage}</strong>
-                </p>
-              </div>
-            </div>
-
-            {!workflow.planApproved && (
-              <button
-                type="button"
-                disabled={busyStage === "approval"}
-                onClick={() => void handleApprovePlan()}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500/20 text-emerald-300 border border-emerald-500/35 hover:bg-emerald-500/30 px-4 py-2 text-xs font-semibold cursor-pointer"
-              >
-                <CheckCircle2 className="h-4 w-4" />
-                Phê duyệt Production Plan
-              </button>
-            )}
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-            {stagesMeta.map((meta, idx) => {
-              const st = workflow.stages[meta.stage];
-              if (!st) return null;
-              return (
-                <article
-                  key={meta.stage}
-                  className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 flex flex-col justify-between gap-3"
-                >
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-bold text-white">
-                        {idx + 1}. {meta.label}
-                      </span>
-                      <span
-                        className={`px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase border ${STATUS_STYLE[st.status]}`}
-                      >
-                        {st.status}
-                      </span>
-                    </div>
-                    <p className="text-xs text-slate-400">{meta.purpose}</p>
-                    <p className="text-[11px] text-slate-500">
-                      Đầu ra: {meta.output} • v{st.version}
-                      {st.invalidated ? " • Cần tạo lại" : ""}
-                    </p>
-                  </div>
-
-                  <div className="flex items-center gap-1.5 pt-2 border-t border-slate-800/70">
-                    {meta.stage === "approval" ? (
-                      <button
-                        type="button"
-                        disabled={busyStage === meta.stage}
-                        onClick={() => void handleApprovePlan()}
-                        className="flex-1 rounded-lg bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 px-2.5 py-1.5 text-[11px] font-semibold cursor-pointer"
-                      >
-                        Approve Plan
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={busyStage === meta.stage}
-                        onClick={() => void handleAdvance(meta.stage, "completed")}
-                        className="flex-1 rounded-lg bg-sky-500/15 text-sky-300 border border-sky-500/30 px-2.5 py-1.5 text-[11px] font-semibold cursor-pointer"
-                      >
-                        Đánh dấu Hoàn thành
-                      </button>
-                    )}
-
-                    <button
-                      type="button"
-                      disabled={busyStage === meta.stage}
-                      onClick={() => void handleInvalidate(meta.stage)}
-                      className="p-1.5 rounded-lg bg-slate-800 text-slate-300 hover:text-white cursor-pointer"
-                      title="Đánh dấu các bước sau cần chạy lại"
-                    >
-                      <RotateCcw className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                </article>
-              );
-            })}
-          </div>
-
-          {workflow.history.length > 0 && (
-            <section className="rounded-2xl border border-slate-800 bg-slate-900/60 p-4 space-y-2">
-              <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-                Lịch sử chuyển trạng thái ({workflow.history.length})
-              </h3>
-              <div className="space-y-1 max-h-48 overflow-y-auto text-xs text-slate-300">
-                {[...workflow.history].reverse().map((log, i) => (
-                  <div
-                    key={i}
-                    className="flex flex-wrap items-center justify-between gap-2 py-1 border-b border-slate-800/50 last:border-0"
-                  >
-                    <span>
-                      <strong className="text-sky-300">{log.stage}</strong>:{" "}
-                      {log.fromStatus} → {log.toStatus}
-                      {log.note ? ` (${log.note})` : ""}
-                    </span>
-                    <span className="text-[11px] text-slate-500">
-                      {new Date(log.timestamp).toLocaleTimeString("vi-VN")}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </section>
-          )}
-        </>
-      )}
-    </div>
-  );
+  return <div className="workflow-page flex min-h-[calc(100vh-3rem)] flex-col gap-4">
+    <header className="shrink-0 rounded-2xl border border-slate-800 bg-slate-900/70 px-5 py-4"><div className="flex flex-wrap items-start justify-between gap-4"><div className="min-w-0"><div className="flex items-center gap-2 text-sky-300"><GitBranch className="h-4 w-4" /><span className="text-[11px] font-semibold uppercase tracking-[0.18em]">Production workflow</span></div><h2 className="mt-1 truncate text-xl font-bold text-white">Guided production workspace</h2><p className="mt-1 text-xs text-slate-400">Move through each stage, verify its output, and keep the Approval Gate meaningful.</p></div><select value={selectedProjectId} onChange={(event) => setSelectedProjectId(event.target.value)} className="min-w-56 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100">{projects.length === 0 ? <option value="">No projects yet</option> : projects.map((project) => <option key={project.id} value={project.id}>{project.name} · v{project.currentVersion}</option>)}</select></div>{workflow && <div className="mt-4 flex flex-wrap items-center gap-3 text-xs text-slate-400"><span className="font-semibold text-white">{completedCount}/{stagesMeta.length} steps complete</span><div className="h-1.5 min-w-48 flex-1 overflow-hidden rounded-full bg-slate-800"><div className="h-full rounded-full bg-gradient-to-r from-sky-400 to-indigo-400 transition-all" style={{ width: `${progress}%` }} /></div><span className="text-sky-300">{progress}%</span><span>Current: <strong className="text-slate-200">{workflow.currentStage}</strong></span><span className={`rounded-full border px-2 py-1 capitalize ${STATUS_STYLE[selectedState?.status ?? "pending"]}`}>{statusLabel(selectedState?.status ?? "pending")}</span></div>}</header>
+    {error && <div role="alert" className="shrink-0 rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-sm text-rose-200">{error}</div>}
+    {loading ? <div className="flex flex-1 items-center justify-center text-sm text-slate-400"><Loader2 className="mr-2 h-4 w-4 animate-spin" />Loading workflow…</div> : !workflow ? <div className="flex flex-1 items-center justify-center rounded-2xl border border-dashed border-slate-800 text-sm text-slate-400">Create a project to begin the guided workflow.</div> : <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-[260px_minmax(0,1fr)]">
+      <nav aria-label="Workflow steps" className="min-h-0 overflow-y-auto rounded-2xl border border-slate-800 bg-slate-900/60 p-3"><div className="mb-2 px-2 text-[10px] font-semibold uppercase tracking-[0.18em] text-slate-500">12 production stages</div><div className="space-y-1">{stagesMeta.map((meta, index) => { const state = workflow.stages[meta.stage]; const active = meta.stage === selectedStage; return <button key={meta.stage} type="button" onClick={() => setSelectedStage(meta.stage)} className={`flex w-full items-start gap-3 rounded-xl border px-3 py-2.5 text-left transition-colors ${active ? "border-sky-400/50 bg-sky-500/10" : "border-transparent hover:border-slate-700 hover:bg-slate-800/60"}`}><span className={`mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full border text-[10px] font-bold ${state.status === "completed" ? "border-emerald-400/60 bg-emerald-500/15 text-emerald-300" : state.status === "blocked" ? "border-amber-400/50 text-amber-300" : active ? "border-sky-400/60 text-sky-300" : "border-slate-700 text-slate-500"}`}>{state.status === "completed" ? <Check className="h-3.5 w-3.5" /> : index + 1}</span><span className="min-w-0 flex-1"><span className={`block truncate text-xs font-semibold ${active ? "text-white" : "text-slate-300"}`}>{meta.label}</span><span className="mt-0.5 block truncate text-[10px] text-slate-500">{meta.purpose}</span></span>{state.status === "blocked" && <Lock className="mt-1 h-3.5 w-3.5 shrink-0 text-amber-300" />}</button>; })}</div></nav>
+      <main className="min-h-0 overflow-y-auto rounded-2xl border border-slate-800 bg-slate-900/50 p-5">{selectedMeta && selectedState && <><div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-800 pb-5"><div><p className="text-xs font-semibold uppercase tracking-[0.18em] text-sky-300">Step {selectedIndex + 1} of {stagesMeta.length}</p><h3 className="mt-1 text-2xl font-bold text-white">{selectedMeta.label}</h3><p className="mt-1 max-w-2xl text-sm text-slate-400">{selectedMeta.purpose}. This stage produces <span className="text-slate-200">{selectedMeta.output}</span>.</p></div><span className={`rounded-full border px-3 py-1.5 text-xs font-semibold capitalize ${STATUS_STYLE[selectedState.status]}`}>{statusLabel(selectedState.status)}</span></div>{dependencyMessage && <div className="mt-5 flex gap-3 rounded-xl border border-amber-400/25 bg-amber-500/10 p-4 text-sm text-amber-200"><Lock className="mt-0.5 h-4 w-4 shrink-0" /><div><p className="font-semibold">This step is blocked</p><p className="mt-1 text-xs text-amber-200/80">{dependencyMessage}</p></div></div>}{selectedStage === "approval" ? <section className="mt-5 rounded-xl border border-emerald-400/25 bg-emerald-500/5 p-5"><div className="flex items-start gap-3"><ShieldCheck className="h-5 w-5 text-emerald-300" /><div><h4 className="font-semibold text-white">Approval Gate</h4><p className="mt-1 text-sm text-slate-400">Review the Production Plan before downstream script, storyboard, audio, visual, and video work can begin.</p><p className="mt-3 text-xs text-slate-500">Plan version: <span className="text-slate-200">{workflow.approvedPlanVersion ? `v${workflow.approvedPlanVersion}` : "Pending approval"}</span></p></div></div><button type="button" disabled={busyStage === "approval" || selectedState.status === "blocked"} onClick={() => void approve()} className="mt-5 inline-flex items-center gap-2 rounded-xl bg-emerald-500/20 px-4 py-2.5 text-sm font-semibold text-emerald-200 disabled:cursor-not-allowed disabled:opacity-40"><CheckCircle2 className="h-4 w-4" />Approve Production Plan</button></section> : <section className="mt-5 grid gap-3 sm:grid-cols-2"><div className="rounded-xl border border-slate-800 bg-slate-950/60 p-4"><p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-slate-500">Required input</p><p className="mt-2 text-sm text-slate-200">Complete the {selectedMeta.label} work and verify the generated output.</p></div><div className="rounded-xl border border-slate-800 bg-slate-950/60 p-4"><p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-slate-500">Expected output</p><p className="mt-2 text-sm text-slate-200">{selectedMeta.output}</p></div></section>}<section className="mt-5 rounded-xl border border-slate-800 bg-slate-950/40 p-4"><div className="flex items-center gap-2 text-xs font-semibold text-slate-300"><Info className="h-4 w-4 text-sky-300" />Persisted stage details</div><div className="mt-3 grid gap-3 text-xs text-slate-400 sm:grid-cols-3"><span>Status: <strong className="capitalize text-slate-200">{statusLabel(selectedState.status)}</strong></span><span>Version: <strong className="text-slate-200">v{selectedState.version}</strong></span><span>Updated: <strong className="text-slate-200">{new Date(selectedState.updatedAt).toLocaleString()}</strong></span></div>{selectedState.note && <p className="mt-3 text-xs text-slate-500">{selectedState.note}</p>}</section><div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-slate-800 pt-4"><button type="button" disabled={!previousMeta} onClick={() => previousMeta && setSelectedStage(previousMeta.stage)} className="inline-flex items-center gap-2 rounded-lg border border-slate-700 px-3 py-2 text-xs text-slate-300 disabled:opacity-30"><ArrowLeft className="h-3.5 w-3.5" />Previous step</button><div className="flex gap-2"><button type="button" disabled={busyStage === selectedStage || selectedState.status === "blocked" || selectedStage === "approval"} onClick={() => void transition(selectedStage, "completed")} className="inline-flex items-center gap-2 rounded-lg bg-sky-500/15 px-3 py-2 text-xs font-semibold text-sky-200 disabled:cursor-not-allowed disabled:opacity-40"><Check className="h-3.5 w-3.5" />Complete step</button><button type="button" disabled={!nextMeta || selectedState.status !== "completed"} onClick={() => nextMeta && setSelectedStage(nextMeta.stage)} className="inline-flex items-center gap-2 rounded-lg bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-200 disabled:cursor-not-allowed disabled:opacity-40">Next step<ArrowRight className="h-3.5 w-3.5" /></button></div></div><button type="button" disabled={busyStage === selectedStage} onClick={() => void invalidate(selectedStage)} className="mt-4 inline-flex items-center gap-2 text-xs text-slate-500 hover:text-amber-300 disabled:opacity-40"><RotateCcw className="h-3.5 w-3.5" />Invalidate downstream stages from here</button></>}</main>
+    </div>}
+  </div>;
 }

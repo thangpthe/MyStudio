@@ -32,3 +32,8 @@ npm-debug.log*
 .idea/
 .DS_Store
 Thumbs.db
+# Browser automation profiles
+.browser-profile/
+playwright-report/
+test-results/
+*.tsbuildinfo

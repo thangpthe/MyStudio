@@ -10,9 +10,10 @@ from typing import Any
 
 from PIL import Image
 
-from app.config import ASSETS_DIR, ASSETS_INDEX_FILE
+from app.config import ASSETS_DIR, ASSETS_INDEX_FILE, PROJECTS_DIR
 
 _ASSET_LOCK = threading.Lock()
+MAX_ASSET_UPLOAD_BYTES = 500 * 1024 * 1024
 
 
 def _ensure_storage() -> None:
@@ -180,6 +181,33 @@ def delete_asset(asset_id: str) -> bool:
         if stored and (ASSETS_DIR / stored).exists():
             (ASSETS_DIR / stored).unlink()
         return True
+
+
+def is_asset_referenced(asset_id: str, stored_name: str) -> bool:
+    """Return whether a project JSON still references this asset."""
+    if not asset_id or not stored_name:
+        return False
+
+    for project_file in PROJECTS_DIR.glob("*.json"):
+        try:
+            project = json.loads(project_file.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+
+        def contains_reference(value: Any) -> bool:
+            if isinstance(value, dict):
+                return any(
+                    contains_reference(key) or contains_reference(item)
+                    for key, item in value.items()
+                )
+            if isinstance(value, list):
+                return any(contains_reference(item) for item in value)
+            return value in {asset_id, stored_name, f"/assets/files/{stored_name}"}
+
+        if contains_reference(project):
+            return True
+
+    return False
 
 
 def get_asset_file_path(stored_name: str) -> Path | None:

@@ -223,12 +223,37 @@ export function normalizeSceneStartFrames(scenes: Scene[]): Scene[] {
   });
 }
 
-/** Compute total lesson duration in frames (minimum 30 frames). */
-export function calculateLessonDurationInFrames(scenes: Scene[]): number {
-  if (scenes.length === 0) return 150;
-  const total = scenes.reduce(
-    (sum, scene) => sum + Math.max(1, scene.durationInFrames),
+/** Compute total lesson duration across visual, audio, and subtitle content. */
+export function calculateLessonDurationInFrames(
+  scenes: Scene[],
+  audioTracks: AudioTrack[] = [],
+  subtitles: LectureSubtitleCue[] = [],
+  fps = 30
+): number {
+  const safeFps = Math.max(1, Math.round(fps));
+  const visualEnd = scenes.reduce(
+    (end, scene) => Math.max(
+      end,
+      Math.max(0, scene.startFrame) + Math.max(1, scene.durationInFrames)
+    ),
     0
   );
-  return Math.max(30, total);
+  const audioEnd = audioTracks.reduce((end, track) => {
+    const sourceFrames = Math.max(0, Math.round(track.durationSeconds * safeFps));
+    const trimStart = Math.max(0, Math.round(track.trimStartFrame ?? 0));
+    const availableFrames = Math.max(0, sourceFrames - trimStart);
+    const clipFrames = Math.max(
+      0,
+      Math.min(
+        availableFrames,
+        track.clipDurationInFrames ?? availableFrames
+      )
+    );
+    return Math.max(end, Math.max(0, track.startFrame) + clipFrames);
+  }, 0);
+  const subtitleEnd = subtitles.reduce(
+    (end, subtitle) => Math.max(end, Math.ceil(Math.max(0, subtitle.end) * safeFps)),
+    0
+  );
+  return Math.max(scenes.length === 0 ? 150 : 30, visualEnd, audioEnd, subtitleEnd);
 }

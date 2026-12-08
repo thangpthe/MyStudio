@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { audioStartFrameFromPointer } from "./SceneTimeline";
+import { audioStartFrameFromPointer, sceneClipGeometry } from "./SceneTimeline";
 import {
   audioClipSourceRange,
   audioClipDurationInFrames,
@@ -32,6 +32,22 @@ describe("audioStartFrameFromPointer", () => {
 
   it("prevents positions before the timeline origin", () => {
     expect(audioStartFrameFromPointer(90, 100, 14, 30)).toBe(0);
+  });
+});
+
+describe("sceneClipGeometry", () => {
+  it("makes contiguous scene boundaries touch exactly", () => {
+    const first = sceneClipGeometry(0, 90, 30);
+    const second = sceneClipGeometry(90, 60, 30);
+    expect(first.left).toBe(0);
+    expect(first.left + first.width).toBe(second.left);
+    expect(second.width).toBe(120);
+  });
+
+  it("preserves an intentional frame gap", () => {
+    const first = sceneClipGeometry(0, 90, 30);
+    const second = sceneClipGeometry(120, 60, 30);
+    expect(second.left - (first.left + first.width)).toBe(60);
   });
 });
 

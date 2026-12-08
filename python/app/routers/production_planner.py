@@ -9,6 +9,7 @@ from app.schemas_production import (
     ProductionPlanModel,
     ProjectBriefModel,
 )
+from app.services import input_manager
 from app.services import production_planner as service
 
 router = APIRouter(prefix="/production", tags=["Production Planner"])
@@ -27,7 +28,12 @@ def submit_and_analyze_brief(
     project_id: str, payload: BriefSubmitRequest
 ) -> ProjectBriefModel:
     try:
-        return service.save_brief_and_analyze(project_id, payload)
+        source_documents = input_manager.list_source_documents(project_id)
+        return service.save_brief_and_analyze(
+            project_id,
+            payload,
+            source_docs=source_documents,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

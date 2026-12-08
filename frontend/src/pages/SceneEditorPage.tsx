@@ -45,6 +45,7 @@ import {
 import AudioTrackManager, {
   resolveStudioAudioUrl,
 } from "../components/AudioTrackManager";
+import ProjectBriefPanel from "../components/ProjectBriefPanel";
 import SceneTimeline from "../components/editor/SceneTimeline";
 import {
   splitAudioClip as createAudioClipSplit,
@@ -54,7 +55,6 @@ import { MedicalLectureComposition } from "../../../remotion/src/MedicalLectureC
 import {
   calculateLessonDurationInFrames,
   MedicalLectureProps,
-  normalizeSceneStartFrames,
 } from "../../../remotion/src/schema/project";
 
 const TEMPLATES: StudioScene["templateId"][] = [
@@ -82,6 +82,28 @@ function resolveSceneImageUrl(imageUrl: string): string {
   if (/^(?:https?:\/\/|data:)/i.test(imageUrl)) return imageUrl;
   if (imageUrl.startsWith("/assets/files/")) return getAssetUrl(imageUrl);
   return getComfyUIImageUrl(imageUrl);
+}
+
+type EditorSubtitleCue = { start: number; end: number; text: string };
+
+function formatSubtitleCues(cues: EditorSubtitleCue[]): string {
+  return cues
+    .map((cue) => `${cue.start.toFixed(1)} - ${cue.end.toFixed(1)} | ${cue.text}`)
+    .join("\n");
+}
+
+function parseSubtitleCues(raw: string): EditorSubtitleCue[] {
+  return raw
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .flatMap((line) => {
+      const match = line.match(/^(\d+(?:\.\d+)?)\s*-\s*(\d+(?:\.\d+)?)\s*\|\s*(.+)$/);
+      if (!match) return [];
+      const start = Number(match[1]);
+      const end = Number(match[2]);
+      return end > start ? [{ start, end, text: match[3].trim() }] : [];
+    });
 }
 
 function createEmptyScene(index: number): StudioScene {
@@ -118,6 +140,8 @@ export default function SceneEditorPage() {
   const [selectedAudioTrackId, setSelectedAudioTrackId] = useState<
     string | null
   >(null);
+  const [leftPanelTab, setLeftPanelTab] = useState<"scenes" | "media" | "audio">("scenes");
+  const [inspectorTab, setInspectorTab] = useState<"scene" | "image" | "audio">("scene");
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -201,6 +225,17 @@ export default function SceneEditorPage() {
 
   const lesson: StudioLesson | null = project?.lessons[activeLessonIdx] ?? null;
 
+  const normalizedScenes = (lesson?.scenes ?? []) as unknown as Parameters<typeof calculateLessonDurationInFrames>[0];
+  const totalFrames = useMemo(
+    () => calculateLessonDurationInFrames(
+      normalizedScenes,
+      (lesson?.audioTracks ?? []) as unknown as Parameters<typeof calculateLessonDurationInFrames>[1],
+      (lesson?.subtitles ?? []) as unknown as Parameters<typeof calculateLessonDurationInFrames>[2],
+      lesson?.fps ?? 30
+    ),
+    [normalizedScenes, lesson?.audioTracks, lesson?.subtitles, lesson?.fps]
+  );
+
   const selectedScene = useMemo(
     () => lesson?.scenes.find((s) => s.id === selectedSceneId) ?? lesson?.scenes[0] ?? null,
     [lesson, selectedSceneId]
@@ -254,15 +289,35 @@ export default function SceneEditorPage() {
       if (!movedScene) return currentLesson;
       scenes.splice(toIndex, 0, movedScene);
 
-      let nextStartFrame = 0;
-      const orderedScenes = scenes.map((scene) => {
-        const orderedScene = { ...scene, startFrame: nextStartFrame };
-        nextStartFrame += Math.max(1, scene.durationInFrames);
-        return orderedScene;
-      });
-
-      return { ...currentLesson, scenes: orderedScenes };
+      return { ...currentLesson, scenes };
     });
+  };
+
+  const moveScene = (sceneId: string, startFrame: number) => {
+    updateActiveLesson((currentLesson) => ({
+      ...currentLesson,
+      scenes: currentLesson.scenes.map((scene) => scene.id === sceneId ? { ...scene, startFrame: Math.max(0, Math.round(startFrame)) } : scene),
+    }));
+  };
+
+  const resizeScene = (sceneId: string, durationInFrames: number) => {
+    updateActiveLesson((currentLesson) => ({
+      ...currentLesson,
+      scenes: currentLesson.scenes.map((scene) => scene.id === sceneId ? { ...scene, durationInFrames: Math.max(1, Math.round(durationInFrames)) } : scene),
+    }));
+  };
+
+  const dropImageOnTimeline = (image: { imageUrl: string; title: string }, startFrame: number) => {
+    if (!lesson) return;
+    const template = createEmptyScene(lesson.scenes.length);
+    const next = {
+      ...template,
+      title: image.title,
+      startFrame: Math.max(0, Math.round(startFrame)),
+      data: { ...template.data, imageUrl: image.imageUrl },
+    };
+    updateActiveLesson((currentLesson) => ({ ...currentLesson, scenes: [...currentLesson.scenes, next] }));
+    setSelectedSceneId(next.id);
   };
 
   const moveAudioTrack = (trackId: string, startFrame: number) => {
@@ -306,6 +361,10 @@ export default function SceneEditorPage() {
       ];
     });
   };
+
+  const hasActiveRender = jobs.some(
+    (job) => job.status === "queued" || job.status === "rendering"
+  );
 
   const handleSave = async (note = "Manual save") => {
     if (!project) return;
@@ -446,6 +505,10 @@ export default function SceneEditorPage() {
 
   const handleExportMP4 = async () => {
     if (!project || !lesson) return;
+    if (hasActiveRender) {
+      setError("A render is already queued or rendering for this workspace.");
+      return;
+    }
     setError(null);
     try {
       const job = await enqueueLectureRenderJob({
@@ -457,6 +520,38 @@ export default function SceneEditorPage() {
       setError(err instanceof Error ? err.message : "Không thể đưa vào hàng đợi.");
     }
   };
+
+  const handleCancelRenderJob = async (jobId: string) => {
+    try {
+      await cancelRenderJob(jobId);
+      setJobs(await listRenderJobs());
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to cancel render.");
+    }
+  };
+
+  const playerProps: MedicalLectureProps | null =
+    project && lesson
+      ? {
+          projectName: project.name,
+          lesson: {
+            ...(lesson as unknown as MedicalLectureProps["lesson"]),
+            scenes: normalizedScenes.map((scene) => ({
+              ...scene,
+              data: {
+                ...scene.data,
+                imageUrl: scene.data.imageUrl
+                  ? resolveSceneImageUrl(scene.data.imageUrl)
+                  : undefined,
+              },
+            })),
+            audioTracks: (lesson.audioTracks ?? []).map((track) => ({
+              ...track,
+              url: resolveStudioAudioUrl(track.url),
+            })),
+          },
+        }
+      : null;
 
   if (!project || !lesson) {
     return (
@@ -475,10 +570,6 @@ export default function SceneEditorPage() {
     );
   }
 
-  const normalizedScenes = normalizeSceneStartFrames(
-    lesson.scenes as unknown as Parameters<typeof normalizeSceneStartFrames>[0]
-  );
-  const totalFrames = calculateLessonDurationInFrames(normalizedScenes);
   const selectedImageUrl = selectedScene?.data.imageUrl || "";
   const selectedImageAsset = assetImages.find(
     (asset) =>
@@ -496,30 +587,10 @@ export default function SceneEditorPage() {
     ? resolveSceneImageUrl(selectedImageUrl)
     : "";
 
-  const playerProps: MedicalLectureProps = {
-    projectName: project.name,
-    lesson: {
-      ...(lesson as unknown as MedicalLectureProps["lesson"]),
-      scenes: normalizedScenes.map((s) => ({
-        ...s,
-        data: {
-          ...s.data,
-          imageUrl: s.data.imageUrl
-            ? resolveSceneImageUrl(s.data.imageUrl)
-            : undefined,
-        },
-      })),
-      audioTracks: (lesson.audioTracks ?? []).map((t) => ({
-        ...t,
-        url: resolveStudioAudioUrl(t.url),
-      })),
-    },
-  };
-
   return (
-    <div className="space-y-4">
+    <div className="editor-page flex h-[calc(100vh-3rem)] max-h-[calc(100vh-3rem)] min-h-0 flex-col gap-3 overflow-hidden">
       {/* Top Toolbar */}
-      <header className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-800 bg-slate-900/70 px-4 py-3">
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-800 bg-slate-900/70 px-4 py-3">
         <div className="flex items-center gap-3">
           <button
             type="button"
@@ -575,6 +646,7 @@ export default function SceneEditorPage() {
 
           <button
             type="button"
+            disabled={hasActiveRender}
             onClick={() => void handleExportMP4()}
             className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-sky-400 to-indigo-500 px-4 py-1.5 text-xs font-semibold text-slate-950 cursor-pointer"
           >
@@ -590,10 +662,12 @@ export default function SceneEditorPage() {
         </div>
       )}
 
+      {projectId && <div className="shrink-0"><ProjectBriefPanel projectId={projectId} /></div>}
+
       {/* 3-Pane Editor */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+      <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 lg:grid-cols-12">
         {/* Left: Scene List */}
-        <aside className="lg:col-span-3 rounded-2xl border border-slate-800 bg-slate-900/60 p-3 space-y-3">
+        <aside className="flex min-h-0 flex-col overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/60 p-3 lg:col-span-3">
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">
               Cảnh ({lesson.scenes.length})
@@ -612,7 +686,38 @@ export default function SceneEditorPage() {
             </button>
           </div>
 
-          <div className="space-y-1.5 max-h-[420px] overflow-y-auto pr-1">
+          <div className="mb-3 grid shrink-0 grid-cols-2 rounded-lg bg-slate-950/70 p-1">
+            {(["scenes", "media", "audio"] as const).map((tab) => (
+              <button key={tab} type="button" onClick={() => setLeftPanelTab(tab)} className={`rounded-md px-2 py-1.5 text-[11px] font-semibold capitalize ${leftPanelTab === tab ? "bg-sky-500/15 text-sky-300" : "text-slate-500 hover:text-slate-200"}`}>
+                {tab}
+              </button>
+            ))}
+          </div>
+
+          {leftPanelTab === "media" ? (
+            <div className="min-h-0 flex-1 space-y-2 overflow-y-auto pr-1">
+              <p className="text-[11px] text-slate-500">Uploaded images and generated visuals</p>
+              {assetImagesLoading ? <p className="text-xs text-slate-500">Loading media…</p> : assetImages.length === 0 ? <p className="rounded-lg border border-dashed border-slate-800 p-3 text-xs text-slate-500">No image assets yet. Import an image from the inspector.</p> : assetImages.map((asset) => <button key={asset.id} type="button" draggable onDragStart={(event) => { event.dataTransfer.effectAllowed = "copy"; event.dataTransfer.setData("application/x-mystudio-image", JSON.stringify({ imageUrl: asset.filePath, title: asset.name })); }} onClick={() => updateSelectedScene((scene) => ({ ...scene, data: { ...scene.data, imageUrl: asset.filePath } }))} className="flex w-full cursor-grab items-center gap-2 rounded-lg border border-slate-800 bg-slate-950/70 p-2 text-left hover:border-sky-400/40"><img src={asset.url} alt="" className="h-10 w-14 rounded object-cover" /><span className="min-w-0 truncate text-xs text-slate-200">{asset.name}</span></button>)}
+              {comfyImages.map((image) => (
+                <button key={image.id} type="button" draggable onDragStart={(event) => { event.dataTransfer.effectAllowed = "copy"; event.dataTransfer.setData("application/x-mystudio-image", JSON.stringify({ imageUrl: image.image_url, title: image.prompt })); }} onClick={() => updateSelectedScene((scene) => ({ ...scene, data: { ...scene.data, imageUrl: image.image_url } }))} className="flex w-full cursor-grab items-center gap-2 rounded-lg border border-slate-800 bg-slate-950/70 p-2 text-left hover:border-indigo-400/40">
+                  <img src={getComfyUIImageUrl(image.image_url)} alt="" className="h-10 w-14 rounded object-cover" />
+                  <span className="min-w-0 truncate text-xs text-slate-200">{image.prompt}</span>
+                </button>
+              ))}
+            </div>
+          ) : leftPanelTab === "audio" ? (
+            <div className="min-h-0 flex-1 overflow-y-auto pr-1">
+              <AudioTrackManager
+                audioHistory={audios}
+                audioTracks={lesson.audioTracks ?? []}
+                selectedAudioTrackId={selectedAudioTrackId}
+                fps={lesson.fps}
+                videoDurationSeconds={totalFrames / lesson.fps}
+                onSelectAudioTrack={setSelectedAudioTrackId}
+                onAudioTracksChange={updateAudioTracks}
+              />
+            </div>
+          ) : <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto pr-1">
             {lesson.scenes.map((scene, idx) => {
               const active = selectedScene?.id === scene.id;
               return (
@@ -683,7 +788,6 @@ export default function SceneEditorPage() {
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          if (lesson.scenes.length <= 1) return;
                           updateActiveLesson((l) => ({
                             ...l,
                             scenes: l.scenes.filter((s) => s.id !== scene.id),
@@ -699,14 +803,15 @@ export default function SceneEditorPage() {
               );
             })}
           </div>
+          }
         </aside>
 
         {/* Center: Live Remotion Player */}
-        <section className="lg:col-span-5 rounded-2xl border border-slate-800 bg-slate-900/60 p-3 flex flex-col justify-between gap-3">
+        <section className="flex min-h-0 flex-col gap-3 overflow-y-auto overflow-x-hidden rounded-2xl border border-slate-800 bg-slate-900/60 p-3 lg:col-span-5">
           <div className="overflow-hidden rounded-xl border border-slate-800 bg-slate-950">
             <Player
               component={MedicalLectureComposition}
-              inputProps={playerProps}
+              inputProps={playerProps!}
               durationInFrames={totalFrames}
               compositionWidth={lesson.width}
               compositionHeight={lesson.height}
@@ -716,19 +821,13 @@ export default function SceneEditorPage() {
             />
           </div>
 
-          <AudioTrackManager
-            audioHistory={audios}
-            audioTracks={lesson.audioTracks ?? []}
-            selectedAudioTrackId={selectedAudioTrackId}
-            fps={lesson.fps}
-            videoDurationSeconds={totalFrames / lesson.fps}
-            onSelectAudioTrack={setSelectedAudioTrackId}
-            onAudioTracksChange={updateAudioTracks}
-          />
         </section>
 
         {/* Right: Scene Properties */}
-        <aside className="lg:col-span-4 rounded-2xl border border-slate-800 bg-slate-900/60 p-4 space-y-3 max-h-[540px] overflow-y-auto">
+        <aside className="min-h-0 overflow-y-auto rounded-2xl border border-slate-800 bg-slate-900/60 p-4 lg:col-span-4">
+          <div className="mb-4 grid grid-cols-3 rounded-lg bg-slate-950/70 p-1">
+            {(["scene", "image", "audio"] as const).map((tab) => <button key={tab} type="button" onClick={() => { setInspectorTab(tab); if (tab === "audio") setLeftPanelTab("audio"); }} className={`rounded-md px-2 py-1.5 text-[11px] font-semibold capitalize ${inspectorTab === tab ? "bg-sky-500/15 text-sky-300" : "text-slate-500 hover:text-slate-200"}`}>{tab}</button>)}
+          </div>
           {selectedScene ? (
             <>
               <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
@@ -998,24 +1097,53 @@ export default function SceneEditorPage() {
                   className="w-full rounded-lg border border-slate-800 bg-slate-950 px-3 py-1.5 text-xs text-slate-100"
                 />
               </div>
+
+              <div className="space-y-1.5 border-t border-slate-800 pt-3">
+                <div className="flex items-center justify-between">
+                  <label className="text-[11px] text-slate-400">Subtitles</label>
+                  <span className="text-[10px] text-slate-500">start - end | text</span>
+                </div>
+                <textarea
+                  rows={3}
+                  aria-label="Scene subtitles"
+                  value={formatSubtitleCues(lesson.subtitles ?? [])}
+                  onChange={(event) => updateActiveLesson((currentLesson) => ({
+                    ...currentLesson,
+                    subtitles: parseSubtitleCues(event.target.value),
+                  }))}
+                  placeholder="0.0 - 3.5 | Subtitle text"
+                  className="w-full rounded-lg border border-slate-800 bg-slate-950 px-3 py-1.5 font-mono text-xs text-slate-100"
+                />
+              </div>
             </>
           ) : null}
         </aside>
       </div>
 
-      <SceneTimeline
-        scenes={lesson.scenes}
-        audioTracks={lesson.audioTracks ?? []}
-        fps={lesson.fps}
-        selectedSceneId={selectedScene?.id ?? ""}
-        selectedAudioTrackId={selectedAudioTrackId}
-        onSelectScene={setSelectedSceneId}
-        onSelectAudioTrack={setSelectedAudioTrackId}
-        onReorderScenes={reorderScenes}
-        onMoveAudioTrack={moveAudioTrack}
-        onTrimAudioTrack={trimAudioTrack}
-        onSplitAudioTrack={splitAudioTrack}
-      />
+      <section className="shrink-0 overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/60">
+        <div className="flex items-center justify-between border-b border-slate-800 px-4 py-2">
+          <span className="text-[11px] font-semibold uppercase tracking-[0.16em] text-slate-400">Timeline</span>
+          <span className="text-[10px] text-slate-500">Scene + Audio tracks · drag, trim, snap</span>
+        </div>
+        <div className="max-h-[220px] overflow-x-auto overflow-y-hidden p-3">
+          <SceneTimeline
+            scenes={lesson.scenes}
+            audioTracks={lesson.audioTracks ?? []}
+            fps={lesson.fps}
+            selectedSceneId={selectedScene?.id ?? ""}
+            selectedAudioTrackId={selectedAudioTrackId}
+            onSelectScene={setSelectedSceneId}
+            onSelectAudioTrack={setSelectedAudioTrackId}
+            onReorderScenes={reorderScenes}
+            onMoveAudioTrack={moveAudioTrack}
+            onTrimAudioTrack={trimAudioTrack}
+            onSplitAudioTrack={splitAudioTrack}
+            onMoveScene={moveScene}
+            onResizeScene={resizeScene}
+            onDropImage={dropImageOnTimeline}
+          />
+        </div>
+      </section>
 
       {/* Render Queue */}
       {jobs.length > 0 && (
@@ -1046,11 +1174,16 @@ export default function SceneEditorPage() {
                   {(job.status === "queued" || job.status === "rendering") && (
                     <button
                       type="button"
-                      onClick={() => void cancelRenderJob(job.job_id).then(() => listRenderJobs().then(setJobs))}
+                      onClick={() => void handleCancelRenderJob(job.job_id)}
                       className="px-2 py-1 rounded bg-rose-500/15 text-rose-300 text-[11px] cursor-pointer"
                     >
                       Hủy
                     </button>
+                  )}
+                  {job.status === "failed" && (
+                    <span className="max-w-xl text-rose-300" role="alert">
+                      {job.error || "Render failed."}
+                    </span>
                   )}
                   {job.status === "completed" && job.output && (
                     <a

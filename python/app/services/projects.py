@@ -1,6 +1,7 @@
 """Project Manager storage service (projects, lessons, versions, scenes)."""
 
 import json
+import shutil
 import threading
 import uuid
 from datetime import datetime, timezone
@@ -40,13 +41,35 @@ def _project_file(project_id: str) -> Path:
 
 
 def normalize_lesson_frames(lesson: LessonModel) -> LessonModel:
-    """Recalculate sequential startFrame values for all scenes in a lesson."""
+    """Apply the legacy sequential default to scenes missing timeline positions."""
     cursor = 0
     normalized_scenes: list[SceneModel] = []
     for scene in lesson.scenes:
         normalized_scenes.append(scene.model_copy(update={"startFrame": cursor}))
         cursor += max(1, scene.durationInFrames)
     return lesson.model_copy(update={"scenes": normalized_scenes})
+
+
+def _parse_project_data(data: dict[str, Any]) -> ProjectModel:
+    """Load a project while preserving explicit free-form scene positions.
+
+    Very old project files omitted ``startFrame`` entirely. Only that legacy
+    shape receives the historical sequential fallback; an explicit zero is a
+    valid position and is never treated as missing.
+    """
+    project = ProjectModel(**data)
+    raw_lessons = data.get("lessons", [])
+    lessons: list[LessonModel] = []
+    for index, lesson in enumerate(project.lessons):
+        raw_lesson = raw_lessons[index] if index < len(raw_lessons) else {}
+        raw_scenes = raw_lesson.get("scenes", []) if isinstance(raw_lesson, dict) else []
+        if raw_scenes and all(
+            isinstance(raw_scene, dict) and "startFrame" not in raw_scene
+            for raw_scene in raw_scenes
+        ):
+            lesson = normalize_lesson_frames(lesson)
+        lessons.append(lesson)
+    return project.model_copy(update={"lessons": lessons})
 
 
 def _read_index() -> list[dict[str, Any]]:
@@ -81,8 +104,7 @@ def _upsert_index(project: ProjectModel) -> None:
 
 def _save_project_unlocked(project: ProjectModel) -> ProjectModel:
     _ensure_storage()
-    normalized_lessons = [normalize_lesson_frames(lesson) for lesson in project.lessons]
-    updated = project.model_copy(update={"lessons": normalized_lessons})
+    updated = project
     _project_file(updated.id).write_text(
         json.dumps(updated.model_dump(), indent=2, ensure_ascii=False),
         encoding="utf-8",
@@ -104,7 +126,7 @@ def get_project(project_id: str) -> ProjectModel | None:
         if not path.exists():
             return None
         data = json.loads(path.read_text(encoding="utf-8"))
-        return ProjectModel(**data)
+        return _parse_project_data(data)
 
 
 def create_project(payload: ProjectCreateRequest) -> ProjectModel:
@@ -143,7 +165,7 @@ def update_project(project_id: str, payload: ProjectUpdateRequest) -> ProjectMod
         path = _project_file(project_id)
         if not path.exists():
             return None
-        current = ProjectModel(**json.loads(path.read_text(encoding="utf-8")))
+        current = _parse_project_data(json.loads(path.read_text(encoding="utf-8")))
         now = _now_iso()
         next_version = current.currentVersion + 1
         versions = [
@@ -172,7 +194,7 @@ def duplicate_project(project_id: str, new_name: str | None = None) -> ProjectMo
         path = _project_file(project_id)
         if not path.exists():
             return None
-        source = ProjectModel(**json.loads(path.read_text(encoding="utf-8")))
+        source = _parse_project_data(json.loads(path.read_text(encoding="utf-8")))
         now = _now_iso()
         copy_id = f"proj_{uuid.uuid4().hex[:10]}"
         copied = source.model_copy(
@@ -195,6 +217,13 @@ def delete_project(project_id: str) -> bool:
         if not path.exists():
             return False
         path.unlink()
+        project_dir = PROJECTS_DIR / project_id
+        if project_dir.exists():
+            resolved_dir = project_dir.resolve()
+            resolved_root = PROJECTS_DIR.resolve()
+            if resolved_dir.parent != resolved_root:
+                raise ValueError("Invalid project storage path.")
+            shutil.rmtree(resolved_dir)
         items = [item for item in _read_index() if item.get("id") != project_id]
         _write_index(items)
         return True
@@ -208,7 +237,7 @@ def add_scene(
         path = _project_file(project_id)
         if not path.exists():
             return None
-        project = ProjectModel(**json.loads(path.read_text(encoding="utf-8")))
+        project = _parse_project_data(json.loads(path.read_text(encoding="utf-8")))
         new_scene = SceneModel(
             id=f"scene_{uuid.uuid4().hex[:8]}",
             type=payload.type,
@@ -246,7 +275,7 @@ def reorder_scenes(
         path = _project_file(project_id)
         if not path.exists():
             return None
-        project = ProjectModel(**json.loads(path.read_text(encoding="utf-8")))
+        project = _parse_project_data(json.loads(path.read_text(encoding="utf-8")))
         updated_lessons: list[LessonModel] = []
         found = False
         for lesson in project.lessons:
@@ -277,7 +306,7 @@ def delete_scene(
         path = _project_file(project_id)
         if not path.exists():
             return None
-        project = ProjectModel(**json.loads(path.read_text(encoding="utf-8")))
+        project = _parse_project_data(json.loads(path.read_text(encoding="utf-8")))
         updated_lessons: list[LessonModel] = []
         found = False
         for lesson in project.lessons:

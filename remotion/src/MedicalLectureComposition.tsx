@@ -2,7 +2,6 @@ import React from "react";
 import { AbsoluteFill, Audio, Sequence, useCurrentFrame, useVideoConfig } from "remotion";
 import {
   MedicalLectureProps,
-  normalizeSceneStartFrames,
   type LectureSubtitleCue,
 } from "./schema/project";
 import { renderSceneWithTemplate } from "./templates";
@@ -53,7 +52,7 @@ export const MedicalLectureComposition: React.FC<MedicalLectureProps> = ({
   lesson,
 }) => {
   const { fps } = useVideoConfig();
-  const orderedScenes = normalizeSceneStartFrames(lesson.scenes);
+  const orderedScenes = lesson.scenes;
 
   return (
     <AbsoluteFill style={{ backgroundColor: MEDICAL_THEME.backgrounds.white }}>

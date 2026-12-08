@@ -100,7 +100,12 @@ export const RemotionRoot: React.FC = () => {
           const typed = props as unknown as MedicalLectureProps;
           const lesson = typed.lesson;
           return {
-            durationInFrames: calculateLessonDurationInFrames(lesson?.scenes ?? []),
+            durationInFrames: calculateLessonDurationInFrames(
+              lesson?.scenes ?? [],
+              lesson?.audioTracks ?? [],
+              lesson?.subtitles ?? [],
+              lesson?.fps ?? 30
+            ),
             fps: lesson?.fps || 30,
             width: lesson?.width || 1280,
             height: lesson?.height || 720,
