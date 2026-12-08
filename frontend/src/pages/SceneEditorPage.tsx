@@ -1,4 +1,5 @@
 import { ChangeEvent, useEffect, useMemo, useState } from "react";
+import type { ComponentType } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { Player } from "@remotion/player";
 import {
@@ -20,6 +21,7 @@ import {
 } from "lucide-react";
 import {
   AudioRecord,
+  AssetItem,
   cancelRenderJob,
   enqueueLectureRenderJob,
   fetchHistory,
@@ -27,6 +29,7 @@ import {
   generateComfyUIImage,
   getAssetUrl,
   getComfyUIImageUrl,
+  getHistoryAudioUrl,
   getProject,
   getVideoFileUrl,
   ImageRecord,
@@ -35,10 +38,14 @@ import {
   listRenderJobs,
   planScenesFromScript,
   RenderJobRecord,
+  synthesizeSpeech,
+  transcribeAudio,
   StudioLesson,
   StudioProject,
   StudioScene,
   StudioAudioTrack,
+  StudioTimeline,
+  StudioTimelineClip,
   uploadAsset,
   updateProject,
 } from "../api";
@@ -46,16 +53,11 @@ import AudioTrackManager, {
   resolveStudioAudioUrl,
 } from "../components/AudioTrackManager";
 import ProjectBriefPanel from "../components/ProjectBriefPanel";
-import SceneTimeline from "../components/editor/SceneTimeline";
+import GenericTimeline from "../components/editor/GenericTimeline";
+import { TimelineComposition } from "../../../remotion/src/TimelineComposition";
 import {
-  splitAudioClip as createAudioClipSplit,
-  type AudioClipTimingPatch,
-} from "../components/editor/audioClipEditing";
-import { MedicalLectureComposition } from "../../../remotion/src/MedicalLectureComposition";
-import {
-  calculateLessonDurationInFrames,
-  MedicalLectureProps,
-} from "../../../remotion/src/schema/project";
+  calculateTimelineDurationInFrames,
+} from "../../../remotion/src/schema/timeline";
 
 const TEMPLATES: StudioScene["templateId"][] = [
   "Title",
@@ -86,6 +88,42 @@ function resolveSceneImageUrl(imageUrl: string): string {
 
 type EditorSubtitleCue = { start: number; end: number; text: string };
 
+function getTranscriptSubtitleCues(
+  transcript: Awaited<ReturnType<typeof transcribeAudio>>,
+  sceneStartSeconds: number,
+): EditorSubtitleCue[] {
+  const wordCues = transcript.segments.flatMap((segment) =>
+    segment.words
+      .filter(
+        (word) =>
+          word.start !== null &&
+          word.end !== null &&
+          word.end > word.start &&
+          word.word.trim().length > 0,
+      )
+      .map((word) => ({
+        start: sceneStartSeconds + (word.start as number),
+        end: sceneStartSeconds + (word.end as number),
+        text: word.word.trim(),
+      })),
+  );
+
+  if (wordCues.length > 0) {
+    return wordCues;
+  }
+
+  // Keep compatibility with older transcription responses that do not
+  // include word timestamps. Segment timestamps are still model-provided;
+  // no timing is estimated from text length or scene duration.
+  return transcript.segments
+    .filter((segment) => segment.end > segment.start && segment.text.trim())
+    .map((segment) => ({
+      start: sceneStartSeconds + segment.start,
+      end: sceneStartSeconds + segment.end,
+      text: segment.text.trim(),
+    }));
+}
+
 function formatSubtitleCues(cues: EditorSubtitleCue[]): string {
   return cues
     .map((cue) => `${cue.start.toFixed(1)} - ${cue.end.toFixed(1)} | ${cue.text}`)
@@ -104,6 +142,113 @@ function parseSubtitleCues(raw: string): EditorSubtitleCue[] {
       const end = Number(match[2]);
       return end > start ? [{ start, end, text: match[3].trim() }] : [];
     });
+}
+
+function createTimelineFromLegacy(lesson: StudioLesson): StudioTimeline {
+  const clips: StudioTimelineClip[] = [];
+  for (const scene of lesson.scenes ?? []) {
+    const startFrame = Math.max(0, scene.startFrame);
+    const durationInFrames = Math.max(1, scene.durationInFrames);
+    if (scene.data.imageUrl) {
+      clips.push({ id: `${scene.id}:image`, type: "image", startFrame, durationInFrames, layer: 0, sourceUrl: scene.data.imageUrl });
+    } else if (scene.title) {
+      clips.push({ id: `${scene.id}:text`, type: "text", startFrame, durationInFrames, layer: 0, text: scene.title, style: { color: "#ffffff", fontSize: 42, display: "flex", alignItems: "center", justifyContent: "center" } });
+    }
+  }
+  for (const track of lesson.audioTracks ?? []) {
+    clips.push({ id: track.id, type: "audio", startFrame: track.startFrame, durationInFrames: Math.max(1, track.clipDurationInFrames ?? Math.round(track.durationSeconds * lesson.fps)), layer: 1000, sourceUrl: track.url, sourceOffsetInFrames: track.trimStartFrame ?? 0, volume: track.volume });
+  }
+  for (const [index, cue] of (lesson.subtitles ?? []).entries()) {
+    const startFrame = Math.max(0, Math.floor(cue.start * lesson.fps));
+    const endFrame = Math.max(startFrame + 1, Math.ceil(cue.end * lesson.fps));
+    clips.push({ id: `subtitle:${index}`, type: "text", startFrame, durationInFrames: endFrame - startFrame, layer: 2000, text: cue.text, style: { color: "#ffffff", fontSize: 28, display: "flex", alignItems: "flex-end", justifyContent: "center", paddingBottom: 32 } });
+  }
+  return { clips };
+}
+
+type SceneImageSource = { sourceUrl: string; title?: string };
+
+function isSceneImageClip(clip: StudioTimelineClip, sceneId: string): boolean {
+  return clip.type === "image" && (
+    clip.id === `${sceneId}:image` || clip.id.startsWith(`${sceneId}:image:`)
+  );
+}
+
+function getSceneImageClips(
+  lesson: StudioLesson,
+  scene: StudioScene,
+): StudioTimelineClip[] {
+  return (lesson.timeline?.clips ?? [])
+    .filter((clip) => isSceneImageClip(clip, scene.id))
+    .sort((a, b) => a.startFrame - b.startFrame || a.id.localeCompare(b.id));
+}
+
+function setSceneImageSources(
+  lesson: StudioLesson,
+  scene: StudioScene,
+  sources: SceneImageSource[],
+): StudioLesson {
+  const existing = lesson.timeline?.clips ?? createTimelineFromLegacy({ ...lesson, timeline: null }).clips;
+  const withoutSceneImages = existing.filter((clip) => !isSceneImageClip(clip, scene.id));
+  const totalDuration = Math.max(1, scene.durationInFrames);
+  const baseDuration = Math.max(1, Math.floor(totalDuration / Math.max(1, sources.length)));
+  const imageClips: StudioTimelineClip[] = [];
+  let offset = 0;
+
+  sources.forEach((source, index) => {
+    const remaining = totalDuration - offset;
+    const duration = index === sources.length - 1
+      ? Math.max(1, remaining)
+      : Math.max(1, Math.min(baseDuration, remaining));
+    imageClips.push({
+      id: sources.length === 1 ? `${scene.id}:image` : `${scene.id}:image:${index}`,
+      type: "image",
+      startFrame: scene.startFrame + offset,
+      durationInFrames: duration,
+      layer: 0,
+      sourceUrl: source.sourceUrl,
+      text: source.title,
+    });
+    offset += duration;
+  });
+
+  return {
+    ...lesson,
+    scenes: lesson.scenes.map((item) => item.id === scene.id
+      ? { ...item, data: { ...item.data, imageUrl: sources[0]?.sourceUrl } }
+      : item),
+    timeline: { clips: [...withoutSceneImages, ...imageClips] },
+  };
+}
+
+function syncSceneTimeline(lesson: StudioLesson, scene: StudioScene): StudioLesson {
+  const existing = lesson.timeline?.clips ?? createTimelineFromLegacy({ ...lesson, timeline: null }).clips;
+  const textId = `${scene.id}:text`;
+  const imageClips = existing
+    .filter((clip) => isSceneImageClip(clip, scene.id))
+    .sort((a, b) => a.startFrame - b.startFrame || a.id.localeCompare(b.id));
+  if (scene.data.imageUrl && imageClips.length === 0) {
+    return setSceneImageSources(lesson, scene, [{ sourceUrl: scene.data.imageUrl }]);
+  }
+  if (imageClips.length > 0) {
+    const sources = imageClips.map((clip, index) => ({
+      sourceUrl: index === 0 && scene.data.imageUrl ? scene.data.imageUrl : clip.sourceUrl || "",
+      title: clip.text || undefined,
+    })).filter((source) => source.sourceUrl);
+    return setSceneImageSources(lesson, scene, sources);
+  }
+
+  const withoutSceneText = existing.filter((clip) => clip.id !== textId);
+  const visualClip: StudioTimelineClip = {
+    id: textId,
+    type: "text",
+    startFrame: scene.startFrame,
+    durationInFrames: Math.max(1, scene.durationInFrames),
+    layer: 0,
+    text: scene.title,
+    style: { color: "#ffffff", fontSize: 42, display: "flex", alignItems: "center", justifyContent: "center" },
+  };
+  return { ...lesson, timeline: { clips: [...withoutSceneText, visualClip] } };
 }
 
 function createEmptyScene(index: number): StudioScene {
@@ -140,9 +285,11 @@ export default function SceneEditorPage() {
   const [selectedAudioTrackId, setSelectedAudioTrackId] = useState<
     string | null
   >(null);
+  const [selectedClipIds, setSelectedClipIds] = useState<string[]>([]);
   const [leftPanelTab, setLeftPanelTab] = useState<"scenes" | "media" | "audio">("scenes");
   const [inspectorTab, setInspectorTab] = useState<"scene" | "image" | "audio">("scene");
   const [saving, setSaving] = useState(false);
+  const [workflowGenerating, setWorkflowGenerating] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [projectLoadError, setProjectLoadError] = useState<string | null>(null);
@@ -150,8 +297,9 @@ export default function SceneEditorPage() {
   const [audios, setAudios] = useState<AudioRecord[]>([]);
   const [comfyImages, setComfyImages] = useState<ImageRecord[]>([]);
   const [assetImages, setAssetImages] = useState<
-    { id: string; name: string; filePath: string; url: string }[]
+    { id: string; name: string; filePath: string; url: string; fileType: string }[]
   >([]);
+  const [mediaAssets, setMediaAssets] = useState<AssetItem[]>([]);
   const [assetImagesLoading, setAssetImagesLoading] = useState(true);
   const [jobs, setJobs] = useState<RenderJobRecord[]>([]);
 
@@ -168,8 +316,12 @@ export default function SceneEditorPage() {
     setSelectedAudioTrackId(null);
     void getProject(projectId)
       .then((proj) => {
-        setProject(proj);
-        const firstScene = proj.lessons[0]?.scenes[0];
+        const firstLesson = proj.lessons[0];
+        const normalizedProject = firstLesson && !firstLesson.timeline
+          ? { ...proj, lessons: proj.lessons.map((item, index) => index === 0 ? { ...item, timeline: createTimelineFromLegacy(item) } : item) }
+          : proj;
+        setProject(normalizedProject);
+        const firstScene = firstLesson?.scenes[0];
         if (firstScene) setSelectedSceneId(firstScene.id);
       })
       .catch((err) =>
@@ -187,19 +339,24 @@ export default function SceneEditorPage() {
       );
     void fetchImageHistory().then(setComfyImages).catch(() => {});
     setAssetImagesLoading(true);
-    void listAssets({ file_type: "image" })
-      .then((items) =>
+    void listAssets()
+      .then((items) => {
+        const available = items.filter(
+          (a) => !a.missing && ["image", "video", "audio"].includes(a.fileType),
+        );
+        setMediaAssets(available);
         setAssetImages(
-          items
-            .filter((a) => !a.missing)
+          available
+            .filter((a) => a.fileType === "image" || a.fileType === "video")
             .map((a) => ({
               id: a.id,
               name: a.name,
               filePath: a.filePath,
               url: getAssetUrl(a.filePath),
+              fileType: a.fileType,
             }))
-        )
-      )
+        );
+      })
       .catch((err) =>
         setError(
           err instanceof Error
@@ -225,20 +382,25 @@ export default function SceneEditorPage() {
 
   const lesson: StudioLesson | null = project?.lessons[activeLessonIdx] ?? null;
 
-  const normalizedScenes = (lesson?.scenes ?? []) as unknown as Parameters<typeof calculateLessonDurationInFrames>[0];
+  const timeline = lesson?.timeline ?? { clips: [] };
   const totalFrames = useMemo(
-    () => calculateLessonDurationInFrames(
-      normalizedScenes,
-      (lesson?.audioTracks ?? []) as unknown as Parameters<typeof calculateLessonDurationInFrames>[1],
-      (lesson?.subtitles ?? []) as unknown as Parameters<typeof calculateLessonDurationInFrames>[2],
-      lesson?.fps ?? 30
-    ),
-    [normalizedScenes, lesson?.audioTracks, lesson?.subtitles, lesson?.fps]
+    () => calculateTimelineDurationInFrames(timeline as Parameters<typeof calculateTimelineDurationInFrames>[0], lesson?.fps ?? 30),
+    [timeline, lesson?.fps]
   );
 
   const selectedScene = useMemo(
     () => lesson?.scenes.find((s) => s.id === selectedSceneId) ?? lesson?.scenes[0] ?? null,
     [lesson, selectedSceneId]
+  );
+
+  const selectedTimelineClip = useMemo(
+    () => timeline.clips.find((clip) => clip.id === selectedClipIds[0]) ?? null,
+    [timeline, selectedClipIds]
+  );
+
+  const selectedSceneImages = useMemo(
+    () => lesson && selectedScene ? getSceneImageClips(lesson, selectedScene) : [],
+    [lesson, selectedScene]
   );
 
   useEffect(() => {
@@ -257,19 +419,75 @@ export default function SceneEditorPage() {
 
   const updateSelectedScene = (updater: (prev: StudioScene) => StudioScene) => {
     if (!selectedScene) return;
-    updateActiveLesson((l) => ({
-      ...l,
-      scenes: l.scenes.map((s) => (s.id === selectedScene.id ? updater(s) : s)),
-    }));
+    updateActiveLesson((l) => {
+      const nextScene = updater(selectedScene);
+      return syncSceneTimeline(
+        { ...l, scenes: l.scenes.map((s) => (s.id === selectedScene.id ? nextScene : s)) },
+        nextScene,
+      );
+    });
+  };
+
+  const updateSelectedSceneImages = (sources: SceneImageSource[]) => {
+    if (!selectedScene) return;
+    updateActiveLesson((currentLesson) => {
+      const currentScene = currentLesson.scenes.find((scene) => scene.id === selectedScene.id);
+      return currentScene ? setSceneImageSources(currentLesson, currentScene, sources) : currentLesson;
+    });
+  };
+
+  const addSelectedSceneImage = (source: SceneImageSource) => {
+    updateSelectedSceneImages([
+      ...selectedSceneImages.map((clip) => ({ sourceUrl: clip.sourceUrl || "", title: clip.text || undefined })),
+      source,
+    ].filter((item) => item.sourceUrl));
+  };
+
+  const replaceSelectedSceneImage = (index: number, source: SceneImageSource) => {
+    updateSelectedSceneImages(selectedSceneImages.map((clip, clipIndex) =>
+      clipIndex === index ? source : { sourceUrl: clip.sourceUrl || "", title: clip.text || undefined }
+    ).filter((item) => item.sourceUrl));
+  };
+
+  const removeSelectedSceneImage = (index: number) => {
+    updateSelectedSceneImages(selectedSceneImages
+      .filter((_, clipIndex) => clipIndex !== index)
+      .map((clip) => ({ sourceUrl: clip.sourceUrl || "", title: clip.text || undefined })));
+  };
+
+  const moveSelectedSceneImage = (index: number, direction: -1 | 1) => {
+    const nextIndex = index + direction;
+    if (nextIndex < 0 || nextIndex >= selectedSceneImages.length) return;
+    const sources = selectedSceneImages.map((clip) => ({ sourceUrl: clip.sourceUrl || "", title: clip.text || undefined }));
+    [sources[index], sources[nextIndex]] = [sources[nextIndex], sources[index]];
+    updateSelectedSceneImages(sources.filter((item) => item.sourceUrl));
   };
 
   const updateAudioTracks = (
     updater: (tracks: StudioAudioTrack[]) => StudioAudioTrack[]
   ) => {
-    updateActiveLesson((l) => ({
+    updateActiveLesson((l) => {
+      const audioTracks = updater(l.audioTracks ?? []);
+      return {
       ...l,
-      audioTracks: updater(l.audioTracks ?? []),
-    }));
+      audioTracks,
+      timeline: {
+        clips: [
+          ...(l.timeline?.clips ?? []).filter((clip) => clip.type !== "audio"),
+          ...audioTracks.map((track) => ({
+            id: track.id,
+            type: "audio" as const,
+            startFrame: track.startFrame,
+            durationInFrames: Math.max(1, track.clipDurationInFrames ?? Math.round(track.durationSeconds * l.fps)),
+            layer: 1000,
+            sourceUrl: track.url,
+            sourceOffsetInFrames: track.trimStartFrame ?? 0,
+            volume: track.volume,
+          })),
+        ],
+      },
+      };
+    });
   };
 
   const reorderScenes = (fromIndex: number, toIndex: number) => {
@@ -293,73 +511,92 @@ export default function SceneEditorPage() {
     });
   };
 
-  const moveScene = (sceneId: string, startFrame: number) => {
-    updateActiveLesson((currentLesson) => ({
-      ...currentLesson,
-      scenes: currentLesson.scenes.map((scene) => scene.id === sceneId ? { ...scene, startFrame: Math.max(0, Math.round(startFrame)) } : scene),
-    }));
-  };
-
-  const resizeScene = (sceneId: string, durationInFrames: number) => {
-    updateActiveLesson((currentLesson) => ({
-      ...currentLesson,
-      scenes: currentLesson.scenes.map((scene) => scene.id === sceneId ? { ...scene, durationInFrames: Math.max(1, Math.round(durationInFrames)) } : scene),
-    }));
-  };
-
-  const dropImageOnTimeline = (image: { imageUrl: string; title: string }, startFrame: number) => {
-    if (!lesson) return;
-    const template = createEmptyScene(lesson.scenes.length);
-    const next = {
-      ...template,
-      title: image.title,
+  const addTimelineClip = (media: { type: "image" | "video" | "audio"; sourceUrl: string; title: string }, startFrame: number) => {
+    const clip: StudioTimelineClip = {
+      id: `clip_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      type: media.type,
       startFrame: Math.max(0, Math.round(startFrame)),
-      data: { ...template.data, imageUrl: image.imageUrl },
+      durationInFrames: media.type === "audio" ? Math.max(1, Math.round((lesson?.fps ?? 30) * 4)) : Math.max(1, Math.round((lesson?.fps ?? 30) * 4)),
+      layer: media.type === "audio" ? 1000 : 0,
+      sourceUrl: media.sourceUrl,
+      volume: media.type === "audio" ? 1 : undefined,
+      text: media.title,
     };
-    updateActiveLesson((currentLesson) => ({ ...currentLesson, scenes: [...currentLesson.scenes, next] }));
-    setSelectedSceneId(next.id);
+    updateActiveLesson((currentLesson) => ({ ...currentLesson, timeline: { clips: [...(currentLesson.timeline?.clips ?? []), clip] } }));
   };
 
-  const moveAudioTrack = (trackId: string, startFrame: number) => {
-    updateAudioTracks((tracks) =>
-      tracks.map((track) =>
-        track.id === trackId ? { ...track, startFrame } : track
-      )
+  const addLibraryAssetToTimeline = (asset: AssetItem) => {
+    if (asset.fileType !== "image" && asset.fileType !== "video" && asset.fileType !== "audio") return;
+    const type: "image" | "video" | "audio" = asset.fileType;
+    const endFrame = timeline.clips.reduce(
+      (end, clip) => Math.max(end, clip.startFrame + clip.durationInFrames),
+      0,
+    );
+    addTimelineClip(
+      {
+        type,
+        sourceUrl: asset.filePath,
+        title: asset.name,
+      },
+      endFrame,
     );
   };
 
-  const trimAudioTrack = (
-    trackId: string,
-    patch: AudioClipTimingPatch
-  ) => {
-    updateAudioTracks((tracks) =>
-      tracks.map((track) =>
-        track.id === trackId ? { ...track, ...patch } : track
-      )
-    );
+  const handleUploadLibraryAsset = async (event: ChangeEvent<HTMLInputElement>) => {
+    const input = event.currentTarget;
+    const file = input.files?.[0];
+    input.value = "";
+    if (!file) return;
+    const extension = file.name.slice(file.name.lastIndexOf(".")).toLowerCase();
+    const supported = new Set([
+      ".png", ".jpg", ".jpeg", ".webp", ".mp4", ".webm", ".mov",
+      ".mp3", ".wav", ".ogg", ".flac",
+    ]);
+    if (!supported.has(extension) || file.size === 0) {
+      setError("Choose a non-empty image, video, or audio file supported by the media library.");
+      return;
+    }
+    try {
+      const asset = await uploadAsset(file);
+      if (asset.missing) throw new Error("The uploaded media asset is unavailable.");
+      setMediaAssets((current) => [asset, ...current.filter((item) => item.id !== asset.id)]);
+      if (asset.fileType === "image" || asset.fileType === "video") {
+        setAssetImages((current) => [
+          { id: asset.id, name: asset.name, filePath: asset.filePath, url: getAssetUrl(asset.filePath), fileType: asset.fileType },
+          ...current.filter((item) => item.id !== asset.id),
+        ]);
+      }
+      addLibraryAssetToTimeline(asset);
+      setError(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not upload media.");
+    }
   };
 
-  const splitAudioTrack = (trackId: string, splitFrame: number) => {
-    updateAudioTracks((tracks) => {
-      const trackIndex = tracks.findIndex((track) => track.id === trackId);
-      if (trackIndex < 0 || !lesson) return tracks;
+  const moveTimelineClip = (clipId: string, startFrame: number) => {
+    updateActiveLesson((currentLesson) => ({ ...currentLesson, timeline: { clips: (currentLesson.timeline?.clips ?? []).map((clip) => clip.id === clipId ? { ...clip, startFrame: Math.max(0, Math.round(startFrame)) } : clip) } }));
+  };
 
-      const track = tracks[trackIndex];
-      if (!track) return tracks;
-      const splitTracks = createAudioClipSplit(
-        track,
-        splitFrame,
-        lesson.fps,
-        new Set(tracks.map((item) => item.id))
-      );
-      if (!splitTracks) return tracks;
+  const resizeTimelineClip = (clipId: string, patch: { startFrame?: number; durationInFrames: number; sourceOffsetInFrames?: number }) => {
+    updateActiveLesson((currentLesson) => ({ ...currentLesson, timeline: { clips: (currentLesson.timeline?.clips ?? []).map((clip) => clip.id === clipId ? { ...clip, ...patch, startFrame: patch.startFrame ?? clip.startFrame, durationInFrames: Math.max(1, Math.round(patch.durationInFrames)), sourceOffsetInFrames: patch.sourceOffsetInFrames ?? clip.sourceOffsetInFrames } : clip) } }));
+  };
 
-      return [
-        ...tracks.slice(0, trackIndex),
-        ...splitTracks,
-        ...tracks.slice(trackIndex + 1),
-      ];
-    });
+  const updateTimelineClip = (clipId: string, patch: Partial<StudioTimelineClip>) => {
+    updateActiveLesson((currentLesson) => ({ ...currentLesson, timeline: { clips: (currentLesson.timeline?.clips ?? []).map((clip) => clip.id === clipId ? { ...clip, ...patch } : clip) } }));
+  };
+
+  const deleteTimelineClip = (clipId: string) => {
+    updateActiveLesson((currentLesson) => ({ ...currentLesson, timeline: { clips: (currentLesson.timeline?.clips ?? []).filter((clip) => clip.id !== clipId) } }));
+    setSelectedClipIds((ids) => ids.filter((id) => id !== clipId));
+  };
+
+  const selectTimelineClip = (clipId: string, additive: boolean) => {
+    setSelectedClipIds((ids) => additive ? ids.includes(clipId) ? ids.filter((id) => id !== clipId) : [...ids, clipId] : [clipId]);
+  };
+
+  const addTextClip = (startFrame: number) => {
+    const clip: StudioTimelineClip = { id: `text_${Date.now()}`, type: "text", startFrame, durationInFrames: Math.max(1, Math.round((lesson?.fps ?? 30) * 3)), layer: 2000, text: "Text" };
+    updateActiveLesson((currentLesson) => ({ ...currentLesson, timeline: { clips: [...(currentLesson.timeline?.clips ?? []), clip] } }));
   };
 
   const hasActiveRender = jobs.some(
@@ -419,13 +656,105 @@ export default function SceneEditorPage() {
         fps: lesson.fps,
       });
       const scenes = planned.map((p) => p.scene);
-      updateActiveLesson((l) => ({ ...l, scenes }));
+      updateActiveLesson((l) => {
+        const nextLesson = { ...l, scenes, timeline: null };
+        return { ...nextLesson, timeline: createTimelineFromLegacy(nextLesson) };
+      });
       if (scenes[0]) setSelectedSceneId(scenes[0].id);
       setShowPlanner(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Phân cảnh thất bại.");
     } finally {
       setPlanning(false);
+    }
+  };
+
+  const handleGenerateWorkflow = async () => {
+    if (!lesson) return;
+    const narratedScenes = lesson.scenes.filter((scene) => scene.narration.trim());
+    if (!narratedScenes.length) {
+      setError("Add approved narration to at least one scene before generating audio.");
+      return;
+    }
+
+    setWorkflowGenerating(true);
+    setError(null);
+    try {
+      const generatedTracks: StudioAudioTrack[] = [];
+      const generatedCues: StudioLesson["subtitles"] = [];
+
+      for (const scene of narratedScenes) {
+        const audio = await synthesizeSpeech({
+          text: scene.narration,
+          lang_code: "a",
+          voice: "af_heart",
+          speed: 1,
+          save_to_history: true,
+          title: `${lesson.title} - ${scene.title}`,
+        });
+        if (!audio.audioId) {
+          throw new Error(`Audio history record was not created for scene "${scene.title}".`);
+        }
+
+        const durationSeconds = audio.durationSeconds ?? scene.durationInFrames / lesson.fps;
+        const audioUrl = getHistoryAudioUrl(`/history/${audio.audioId}/audio`);
+        generatedTracks.push({
+          id: `tts:${scene.id}`,
+          assetId: audio.audioId,
+          url: audioUrl,
+          title: scene.title,
+          durationSeconds,
+          startFrame: scene.startFrame,
+          volume: 1,
+          trimStartFrame: 0,
+          clipDurationInFrames: Math.max(1, Math.ceil(durationSeconds * lesson.fps)),
+        });
+
+        const transcript = await transcribeAudio({
+          audio: new File([audio.blob], `${scene.id}.wav`, { type: "audio/wav" }),
+          model_size: "tiny",
+          language: "auto",
+          device: "cpu",
+          compute_type: "auto",
+          word_timestamps: true,
+          vad_filter: true,
+        });
+        generatedCues.push(
+          ...getTranscriptSubtitleCues(
+            transcript,
+            scene.startFrame / lesson.fps,
+          ),
+        );
+      }
+
+      updateActiveLesson((currentLesson) => {
+        const baseClips = currentLesson.timeline?.clips ?? createTimelineFromLegacy({ ...currentLesson, timeline: null }).clips;
+        const preserved = baseClips.filter((clip) => !clip.id.startsWith("tts:") && !clip.id.startsWith("subtitle:"));
+        const audioClips: StudioTimelineClip[] = generatedTracks.map((track) => ({
+          id: track.id,
+          type: "audio",
+          startFrame: track.startFrame,
+          durationInFrames: Math.max(1, track.clipDurationInFrames ?? Math.ceil(track.durationSeconds * currentLesson.fps)),
+          layer: 1000,
+          sourceUrl: track.url,
+          sourceOffsetInFrames: track.trimStartFrame ?? 0,
+          volume: track.volume,
+        }));
+        const subtitleClips: StudioTimelineClip[] = generatedCues.map((cue, index) => ({
+          id: `subtitle:${index}`,
+          type: "text",
+          startFrame: Math.max(0, Math.floor(cue.start * currentLesson.fps)),
+          durationInFrames: Math.max(1, Math.ceil((cue.end - cue.start) * currentLesson.fps)),
+          layer: 2000,
+          text: cue.text,
+          style: { color: "#ffffff", fontSize: 28, display: "flex", alignItems: "flex-end", justifyContent: "center", paddingBottom: 32 },
+        }));
+        return { ...currentLesson, audioTracks: [...(currentLesson.audioTracks ?? []).filter((track) => !track.id.startsWith("tts:")), ...generatedTracks], subtitles: generatedCues, timeline: { clips: [...preserved, ...audioClips, ...subtitleClips] } };
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Audio and subtitle generation failed.");
+    } finally {
+      setWorkflowGenerating(false);
     }
   };
 
@@ -485,17 +814,19 @@ export default function SceneEditorPage() {
           name: asset.name,
           filePath: asset.filePath,
           url: getAssetUrl(asset.filePath),
+          fileType: asset.fileType,
         },
         ...prev.filter((item) => item.id !== asset.id),
       ]);
-      updateActiveLesson((currentLesson) => ({
-        ...currentLesson,
-        scenes: currentLesson.scenes.map((scene) =>
-          scene.id === targetSceneId
-            ? { ...scene, data: { ...scene.data, imageUrl: asset.filePath } }
-            : scene
-        ),
-      }));
+      updateActiveLesson((currentLesson) => {
+        const nextScene = currentLesson.scenes.find((scene) => scene.id === targetSceneId);
+        if (!nextScene) return currentLesson;
+        const updatedScene = { ...nextScene, data: { ...nextScene.data, imageUrl: asset.filePath } };
+        return syncSceneTimeline(
+          { ...currentLesson, scenes: currentLesson.scenes.map((scene) => scene.id === targetSceneId ? updatedScene : scene) },
+          updatedScene,
+        );
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Tải hình ảnh thất bại.");
     } finally {
@@ -530,24 +861,25 @@ export default function SceneEditorPage() {
     }
   };
 
-  const playerProps: MedicalLectureProps | null =
+  const playerProps =
     project && lesson
       ? {
-          projectName: project.name,
-          lesson: {
-            ...(lesson as unknown as MedicalLectureProps["lesson"]),
-            scenes: normalizedScenes.map((scene) => ({
-              ...scene,
-              data: {
-                ...scene.data,
-                imageUrl: scene.data.imageUrl
-                  ? resolveSceneImageUrl(scene.data.imageUrl)
-                  : undefined,
-              },
-            })),
-            audioTracks: (lesson.audioTracks ?? []).map((track) => ({
-              ...track,
-              url: resolveStudioAudioUrl(track.url),
+          fps: lesson.fps,
+          width: lesson.width,
+          height: lesson.height,
+          timeline: {
+            clips: timeline.clips.map((clip) => ({
+              ...clip,
+              sourceOffsetInFrames: clip.sourceOffsetInFrames ?? 0,
+              volume: clip.volume ?? 1,
+              style: clip.style ?? {},
+              sourceUrl: clip.sourceUrl
+                ? clip.sourceUrl.startsWith("/assets/files/")
+                  ? getAssetUrl(clip.sourceUrl)
+                  : clip.sourceUrl.startsWith("/audio/files/")
+                    ? resolveStudioAudioUrl(clip.sourceUrl)
+                    : resolveSceneImageUrl(clip.sourceUrl)
+                : clip.sourceUrl,
             })),
           },
         }
@@ -627,7 +959,7 @@ export default function SceneEditorPage() {
             className="inline-flex items-center gap-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 px-3 py-1.5 text-xs font-medium text-slate-100 cursor-pointer"
           >
             <FileText className="h-3.5 w-3.5 text-sky-400" />
-            Import & Phân cảnh
+            Import
           </button>
 
           <button
@@ -642,6 +974,16 @@ export default function SceneEditorPage() {
               <Save className="h-3.5 w-3.5 text-sky-400" />
             )}
             {savedNotice ? "Đã lưu" : "Lưu dự án"}
+          </button>
+
+          <button
+            type="button"
+            disabled={workflowGenerating || saving}
+            onClick={() => void handleGenerateWorkflow()}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-xs font-medium text-emerald-200 hover:bg-emerald-500/20 disabled:opacity-50 cursor-pointer"
+          >
+            {workflowGenerating ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
+            {workflowGenerating ? "Generating audio…" : "Build audio & subtitles"}
           </button>
 
           <button
@@ -686,7 +1028,7 @@ export default function SceneEditorPage() {
             </button>
           </div>
 
-          <div className="mb-3 grid shrink-0 grid-cols-2 rounded-lg bg-slate-950/70 p-1">
+          <div className="mb-3 grid shrink-0 grid-cols-3 rounded-lg bg-slate-950/70 p-1">
             {(["scenes", "media", "audio"] as const).map((tab) => (
               <button key={tab} type="button" onClick={() => setLeftPanelTab(tab)} className={`rounded-md px-2 py-1.5 text-[11px] font-semibold capitalize ${leftPanelTab === tab ? "bg-sky-500/15 text-sky-300" : "text-slate-500 hover:text-slate-200"}`}>
                 {tab}
@@ -696,10 +1038,25 @@ export default function SceneEditorPage() {
 
           {leftPanelTab === "media" ? (
             <div className="min-h-0 flex-1 space-y-2 overflow-y-auto pr-1">
+              <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/70 p-2">
+                <span className="text-[11px] text-slate-400">Media Library · drag to timeline</span>
+                <label className="cursor-pointer rounded-lg bg-slate-800 px-2 py-1 text-[10px] text-slate-200 hover:bg-slate-700">
+                  Import
+                  <input type="file" accept=".png,.jpg,.jpeg,.webp,.mp4,.webm,.mov,.mp3,.wav,.ogg,.flac" onChange={(event) => void handleUploadLibraryAsset(event)} className="sr-only" />
+                </label>
+              </div>
+              {!assetImagesLoading && mediaAssets.map((asset) => {
+                const type = asset.fileType === "video" ? "video" : asset.fileType === "audio" ? "audio" : "image";
+                return <button key={`library-${asset.id}`} type="button" draggable onDragStart={(event) => { event.dataTransfer.effectAllowed = "copy"; event.dataTransfer.setData("application/x-mystudio-media", JSON.stringify({ type, sourceUrl: asset.filePath, title: asset.name })); }} onClick={() => addLibraryAssetToTimeline(asset)} className="flex w-full cursor-grab items-center gap-2 rounded-lg border border-slate-800 bg-slate-950/70 p-2 text-left hover:border-sky-400/40">
+                  {type === "video" ? <video src={getAssetUrl(asset.filePath)} muted className="h-8 w-12 rounded object-cover" /> : type === "image" ? <img src={getAssetUrl(asset.filePath)} alt="" className="h-8 w-12 rounded object-cover" /> : <span className="flex h-8 w-12 items-center justify-center rounded bg-slate-800 text-[9px] uppercase text-slate-400">Audio</span>}
+                  <span className="min-w-0 flex-1 truncate text-xs text-slate-200">{asset.name}</span>
+                  <span className="text-[9px] uppercase text-slate-500">{type}</span>
+                </button>;
+              })}
               <p className="text-[11px] text-slate-500">Uploaded images and generated visuals</p>
-              {assetImagesLoading ? <p className="text-xs text-slate-500">Loading media…</p> : assetImages.length === 0 ? <p className="rounded-lg border border-dashed border-slate-800 p-3 text-xs text-slate-500">No image assets yet. Import an image from the inspector.</p> : assetImages.map((asset) => <button key={asset.id} type="button" draggable onDragStart={(event) => { event.dataTransfer.effectAllowed = "copy"; event.dataTransfer.setData("application/x-mystudio-image", JSON.stringify({ imageUrl: asset.filePath, title: asset.name })); }} onClick={() => updateSelectedScene((scene) => ({ ...scene, data: { ...scene.data, imageUrl: asset.filePath } }))} className="flex w-full cursor-grab items-center gap-2 rounded-lg border border-slate-800 bg-slate-950/70 p-2 text-left hover:border-sky-400/40"><img src={asset.url} alt="" className="h-10 w-14 rounded object-cover" /><span className="min-w-0 truncate text-xs text-slate-200">{asset.name}</span></button>)}
+              {assetImagesLoading ? <p className="text-xs text-slate-500">Loading media…</p> : assetImages.length === 0 ? <p className="rounded-lg border border-dashed border-slate-800 p-3 text-xs text-slate-500">No media assets yet.</p> : assetImages.map((asset) => <button key={asset.id} type="button" draggable onDragStart={(event) => { event.dataTransfer.effectAllowed = "copy"; event.dataTransfer.setData("application/x-mystudio-media", JSON.stringify({ type: asset.fileType === "video" ? "video" : "image", sourceUrl: asset.filePath, title: asset.name })); }} onClick={() => addTimelineClip({ type: asset.fileType === "video" ? "video" : "image", sourceUrl: asset.filePath, title: asset.name }, 0)} className="flex w-full cursor-grab items-center gap-2 rounded-lg border border-slate-800 bg-slate-950/70 p-2 text-left hover:border-sky-400/40">{asset.fileType === "video" ? <video src={asset.url} muted className="h-10 w-14 rounded object-cover" /> : <img src={asset.url} alt="" className="h-10 w-14 rounded object-cover" />}<span className="min-w-0 truncate text-xs text-slate-200">{asset.name}</span></button>)}
               {comfyImages.map((image) => (
-                <button key={image.id} type="button" draggable onDragStart={(event) => { event.dataTransfer.effectAllowed = "copy"; event.dataTransfer.setData("application/x-mystudio-image", JSON.stringify({ imageUrl: image.image_url, title: image.prompt })); }} onClick={() => updateSelectedScene((scene) => ({ ...scene, data: { ...scene.data, imageUrl: image.image_url } }))} className="flex w-full cursor-grab items-center gap-2 rounded-lg border border-slate-800 bg-slate-950/70 p-2 text-left hover:border-indigo-400/40">
+                <button key={image.id} type="button" draggable onDragStart={(event) => { event.dataTransfer.effectAllowed = "copy"; event.dataTransfer.setData("application/x-mystudio-media", JSON.stringify({ type: "image", sourceUrl: image.image_url, title: image.prompt })); }} onClick={() => updateSelectedScene((scene) => ({ ...scene, data: { ...scene.data, imageUrl: image.image_url } }))} className="flex w-full cursor-grab items-center gap-2 rounded-lg border border-slate-800 bg-slate-950/70 p-2 text-left hover:border-indigo-400/40">
                   <img src={getComfyUIImageUrl(image.image_url)} alt="" className="h-10 w-14 rounded object-cover" />
                   <span className="min-w-0 truncate text-xs text-slate-200">{image.prompt}</span>
                 </button>
@@ -810,7 +1167,7 @@ export default function SceneEditorPage() {
         <section className="flex min-h-0 flex-col gap-3 overflow-y-auto overflow-x-hidden rounded-2xl border border-slate-800 bg-slate-900/60 p-3 lg:col-span-5">
           <div className="overflow-hidden rounded-xl border border-slate-800 bg-slate-950">
             <Player
-              component={MedicalLectureComposition}
+              component={TimelineComposition as unknown as ComponentType<Record<string, unknown>>}
               inputProps={playerProps!}
               durationInFrames={totalFrames}
               compositionWidth={lesson.width}
@@ -828,6 +1185,47 @@ export default function SceneEditorPage() {
           <div className="mb-4 grid grid-cols-3 rounded-lg bg-slate-950/70 p-1">
             {(["scene", "image", "audio"] as const).map((tab) => <button key={tab} type="button" onClick={() => { setInspectorTab(tab); if (tab === "audio") setLeftPanelTab("audio"); }} className={`rounded-md px-2 py-1.5 text-[11px] font-semibold capitalize ${inspectorTab === tab ? "bg-sky-500/15 text-sky-300" : "text-slate-500 hover:text-slate-200"}`}>{tab}</button>)}
           </div>
+          {selectedTimelineClip?.type === "text" ? (
+            <section className="mb-4 space-y-2 rounded-xl border border-slate-800 bg-slate-950/40 p-3">
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                Text Clip Inspector
+              </h3>
+              <label className="block text-[11px] text-slate-400">
+                Content
+                <textarea
+                  aria-label="Timeline text content"
+                  value={selectedTimelineClip.text ?? ""}
+                  onChange={(e) => updateTimelineClip(selectedTimelineClip.id, { text: e.target.value })}
+                  rows={3}
+                  className="mt-1 w-full resize-y rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-100"
+                />
+              </label>
+              <div className="grid grid-cols-2 gap-2">
+                <label className="text-[11px] text-slate-400">
+                  Color
+                  <input
+                    aria-label="Timeline text color"
+                    type="color"
+                    value={typeof selectedTimelineClip.style?.color === "string" ? selectedTimelineClip.style.color : "#ffffff"}
+                    onChange={(e) => updateTimelineClip(selectedTimelineClip.id, { style: { ...selectedTimelineClip.style, color: e.target.value } })}
+                    className="mt-1 h-8 w-full rounded border border-slate-800 bg-slate-950"
+                  />
+                </label>
+                <label className="text-[11px] text-slate-400">
+                  Font size
+                  <input
+                    aria-label="Timeline text font size"
+                    type="number"
+                    min={8}
+                    max={240}
+                    value={Number(selectedTimelineClip.style?.fontSize ?? 32)}
+                    onChange={(e) => updateTimelineClip(selectedTimelineClip.id, { style: { ...selectedTimelineClip.style, fontSize: Number(e.target.value) } })}
+                    className="mt-1 w-full rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-100"
+                  />
+                </label>
+              </div>
+            </section>
+          ) : null}
           {selectedScene ? (
             <>
               <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
@@ -897,7 +1295,7 @@ export default function SceneEditorPage() {
               <div className="grid grid-cols-2 gap-2">
                 <div>
                   <label className="block text-[11px] text-slate-400 mb-1">
-                    Badge / Nhãn
+                    Nhãn
                   </label>
                   <input
                     type="text"
@@ -960,6 +1358,46 @@ export default function SceneEditorPage() {
                   className="w-full rounded-lg border border-slate-800 bg-slate-950 px-3 py-1.5 text-xs text-slate-100"
                 />
               </div>
+
+              <section className="space-y-2 rounded-xl border border-slate-800 bg-slate-950/40 p-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                    Scene images ({selectedSceneImages.length})
+                  </span>
+                  <span className="text-[10px] text-slate-500">Timeline order</span>
+                </div>
+                {selectedSceneImages.map((clip, index) => {
+                  const currentSource = clip.sourceUrl || "";
+                  return (
+                    <div key={clip.id} className="flex items-center gap-2 rounded-lg border border-slate-800 bg-slate-950 px-2 py-1.5">
+                      <img src={resolveSceneImageUrl(currentSource)} alt="" className="h-9 w-14 rounded object-cover" />
+                      <select
+                        aria-label={`Replace scene image ${index + 1}`}
+                        value={currentSource}
+                        onChange={(event) => replaceSelectedSceneImage(index, { sourceUrl: event.target.value })}
+                        className="min-w-0 flex-1 rounded border border-slate-800 bg-slate-900 px-1.5 py-1 text-[10px] text-slate-200"
+                      >
+                        <option value={currentSource}>{clip.text || `Image ${index + 1}`}</option>
+                        {assetImages.filter((asset) => asset.filePath !== currentSource).map((asset) => (
+                          <option key={asset.id} value={asset.filePath}>{asset.name}</option>
+                        ))}
+                      </select>
+                      <button type="button" aria-label={`Move scene image ${index + 1} up`} disabled={index === 0} onClick={() => moveSelectedSceneImage(index, -1)} className="text-slate-400 enabled:hover:text-white disabled:opacity-30"><ArrowUp className="h-3 w-3" /></button>
+                      <button type="button" aria-label={`Move scene image ${index + 1} down`} disabled={index === selectedSceneImages.length - 1} onClick={() => moveSelectedSceneImage(index, 1)} className="text-slate-400 enabled:hover:text-white disabled:opacity-30"><ArrowDown className="h-3 w-3" /></button>
+                      <button type="button" aria-label={`Remove scene image ${index + 1}`} onClick={() => removeSelectedSceneImage(index)} className="text-rose-300 hover:text-rose-200"><Trash2 className="h-3 w-3" /></button>
+                    </div>
+                  );
+                })}
+                {assetImages.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {assetImages.map((asset) => (
+                      <button key={asset.id} type="button" onClick={() => addSelectedSceneImage({ sourceUrl: asset.filePath, title: asset.name })} className="rounded border border-slate-700 px-2 py-1 text-[10px] text-sky-300 hover:border-sky-400/60">
+                        + {asset.name}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </section>
 
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between">
@@ -1068,12 +1506,7 @@ export default function SceneEditorPage() {
                 {selectedImageUrl && (
                   <button
                     type="button"
-                    onClick={() =>
-                      updateSelectedScene((scene) => ({
-                        ...scene,
-                        data: { ...scene.data, imageUrl: undefined },
-                      }))
-                    }
+                    onClick={() => removeSelectedSceneImage(0)}
                     className="text-[11px] text-rose-300 hover:text-rose-200"
                   >
                     Xóa ảnh khỏi cảnh
@@ -1100,7 +1533,7 @@ export default function SceneEditorPage() {
 
               <div className="space-y-1.5 border-t border-slate-800 pt-3">
                 <div className="flex items-center justify-between">
-                  <label className="text-[11px] text-slate-400">Subtitles</label>
+                  <label className="text-[11px] text-slate-400">Phụ đề(Subtitles)</label>
                   <span className="text-[10px] text-slate-500">start - end | text</span>
                 </div>
                 <textarea
@@ -1121,26 +1554,17 @@ export default function SceneEditorPage() {
       </div>
 
       <section className="shrink-0 overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/60">
-        <div className="flex items-center justify-between border-b border-slate-800 px-4 py-2">
-          <span className="text-[11px] font-semibold uppercase tracking-[0.16em] text-slate-400">Timeline</span>
-          <span className="text-[10px] text-slate-500">Scene + Audio tracks · drag, trim, snap</span>
-        </div>
         <div className="max-h-[220px] overflow-x-auto overflow-y-hidden p-3">
-          <SceneTimeline
-            scenes={lesson.scenes}
-            audioTracks={lesson.audioTracks ?? []}
+          <GenericTimeline
+            clips={timeline.clips}
             fps={lesson.fps}
-            selectedSceneId={selectedScene?.id ?? ""}
-            selectedAudioTrackId={selectedAudioTrackId}
-            onSelectScene={setSelectedSceneId}
-            onSelectAudioTrack={setSelectedAudioTrackId}
-            onReorderScenes={reorderScenes}
-            onMoveAudioTrack={moveAudioTrack}
-            onTrimAudioTrack={trimAudioTrack}
-            onSplitAudioTrack={splitAudioTrack}
-            onMoveScene={moveScene}
-            onResizeScene={resizeScene}
-            onDropImage={dropImageOnTimeline}
+            selectedClipIds={selectedClipIds}
+            onSelectClip={selectTimelineClip}
+            onMoveClip={moveTimelineClip}
+            onResizeClip={resizeTimelineClip}
+            onDeleteClip={deleteTimelineClip}
+            onDropMedia={addTimelineClip}
+            onAddText={addTextClip}
           />
         </div>
       </section>
@@ -1240,7 +1664,7 @@ export default function SceneEditorPage() {
               rows={8}
               value={scriptText}
               onChange={(e) => setScriptText(e.target.value)}
-              placeholder={"Dán nội dung bài giảng y khoa (mỗi đoạn cách nhau 1 dòng trống)...\n\nVí dụ:\nQuy trình sát khuẩn tay\n- Bước 1: Làm ướt tay\n- Bước 2: Xoa dung dịch 20 giây\n\nLưu ý an toàn\nKhông dùng khi da đang tổn thương hở."}
+              placeholder={"Ý tưởng phân cảnh"}
               className="w-full rounded-xl border border-slate-800 bg-slate-950 px-3.5 py-2.5 text-xs text-slate-100"
             />
 

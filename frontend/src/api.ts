@@ -562,6 +562,25 @@ export interface StudioAudioTrack {
   clipDurationInFrames?: number | null;
 }
 
+export type StudioTimelineClipType = "image" | "video" | "audio" | "text";
+
+export interface StudioTimelineClip {
+  id: string;
+  type: StudioTimelineClipType;
+  startFrame: number;
+  durationInFrames: number;
+  layer: number;
+  sourceUrl?: string | null;
+  sourceOffsetInFrames?: number;
+  volume?: number;
+  text?: string | null;
+  style?: Record<string, string | number>;
+}
+
+export interface StudioTimeline {
+  clips: StudioTimelineClip[];
+}
+
 export interface StudioLesson {
   id: string;
   title: string;
@@ -571,6 +590,7 @@ export interface StudioLesson {
   scenes: StudioScene[];
   audioTracks: StudioAudioTrack[];
   subtitles: { start: number; end: number; text: string }[];
+  timeline?: StudioTimeline | null;
 }
 
 export interface StudioProject {

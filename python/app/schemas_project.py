@@ -125,6 +125,25 @@ class SubtitleCueModel(BaseModel):
     text: str = Field(..., min_length=1)
 
 
+class TimelineClipModel(BaseModel):
+    """Neutral, time-positioned media clip used by the generic renderer."""
+
+    id: str = Field(..., min_length=1)
+    type: Literal["image", "video", "audio", "text"]
+    startFrame: int = Field(0, ge=0)
+    durationInFrames: int = Field(1, ge=1)
+    layer: int = 0
+    sourceUrl: str | None = None
+    sourceOffsetInFrames: int = Field(0, ge=0)
+    volume: float = Field(1.0, ge=0.0, le=2.0)
+    text: str | None = None
+    style: dict[str, str | float | int] = Field(default_factory=dict)
+
+
+class TimelineModel(BaseModel):
+    clips: list[TimelineClipModel] = Field(default_factory=list)
+
+
 class AssetModel(BaseModel):
     id: str = Field(..., min_length=1)
     filePath: str = Field(..., min_length=1)
@@ -145,6 +164,7 @@ class LessonModel(BaseModel):
     scenes: list[SceneModel] = Field(default_factory=list)
     audioTracks: list[AudioTrackModel] = Field(default_factory=list)
     subtitles: list[SubtitleCueModel] = Field(default_factory=list)
+    timeline: TimelineModel | None = None
 
 
 class ProjectVersionModel(BaseModel):

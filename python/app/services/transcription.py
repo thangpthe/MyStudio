@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import threading
 from pathlib import Path
 from typing import Any
@@ -18,10 +19,70 @@ SUPPORTED_MODELS = {
 }
 
 _MODEL_INSTANCE = None
-_MODEL_CONFIG: tuple[str, str, str] | None = None
+_MODEL_CONFIG: tuple[str, str, str, str] | None = None
 
 _MODEL_LOCK = threading.Lock()
 _INFERENCE_LOCK = threading.Lock()
+
+
+def _local_model_path(model_size: str) -> Path | None:
+    """Find a locally cached CTranslate2 model without contacting Hugging Face."""
+    configured_root = os.environ.get("WHISPER_MODEL_DIR")
+    roots = []
+
+    if configured_root:
+        configured_path = Path(configured_root).expanduser()
+        roots.extend((configured_path, configured_path / f"faster-whisper-{model_size}"))
+
+    repository_root = Path(__file__).resolve().parents[3]
+    roots.append(repository_root / "models" / f"faster-whisper-{model_size}")
+
+    cache_roots = []
+    if os.environ.get("HUGGINGFACE_HUB_CACHE"):
+        cache_roots.append(Path(os.environ["HUGGINGFACE_HUB_CACHE"]))
+    if os.environ.get("HF_HOME"):
+        cache_roots.append(Path(os.environ["HF_HOME"]) / "hub")
+    cache_roots.append(Path.home() / ".cache" / "huggingface" / "hub")
+
+    cache_model_dir = (
+        f"models--Systran--faster-whisper-{model_size}"
+    )
+    for cache_root in cache_roots:
+        snapshot_root = cache_root / cache_model_dir / "snapshots"
+        if snapshot_root.is_dir():
+            roots.extend(sorted(snapshot_root.iterdir(), reverse=True))
+
+    for candidate in roots:
+        if (candidate / "config.json").is_file() and (
+            (candidate / "model.bin").is_file()
+            or (candidate / "model.bin" ).is_symlink()
+        ):
+            return candidate
+
+    return None
+
+
+def _resolve_model(model_size: str) -> tuple[str, Path]:
+    """Resolve a requested model to a local model directory."""
+    local_path = _local_model_path(model_size)
+    if local_path:
+        return model_size, local_path
+
+    # The MVP requests ``tiny`` by default, but this installation has only
+    # downloaded the small model. Use it locally rather than attempting an
+    # outbound model download.
+    if model_size == "tiny":
+        fallback_path = _local_model_path("small")
+        if fallback_path:
+            logger.warning(
+                "Local Whisper model tiny is unavailable; using local small model."
+            )
+            return "small", fallback_path
+
+    raise ValueError(
+        f"Whisper model '{model_size}' is not available locally. "
+        "Set WHISPER_MODEL_DIR to a downloaded faster-whisper model directory."
+    )
 
 
 def _resolve_device(device: str) -> str:
@@ -93,26 +154,27 @@ def _get_model(
             f"Model không được hỗ trợ: {model_size}"
         )
 
-    config = (model_size, device, compute_type)
+    resolved_model_size, model_path = _resolve_model(model_size)
+    config = (resolved_model_size, str(model_path), device, compute_type)
 
     with _MODEL_LOCK:
         if (
             _MODEL_INSTANCE is not None
             and _MODEL_CONFIG == config
         ):
-            return _MODEL_INSTANCE
+            return _MODEL_INSTANCE, resolved_model_size
 
         from faster_whisper import WhisperModel
 
         logger.info(
             "Loading faster-whisper model=%s device=%s compute_type=%s",
-            model_size,
+            resolved_model_size,
             device,
             compute_type,
         )
 
         model = WhisperModel(
-            model_size,
+            str(model_path),
             device=device,
             compute_type=compute_type,
         )
@@ -122,7 +184,7 @@ def _get_model(
 
         logger.info("Whisper model loaded successfully.")
 
-        return _MODEL_INSTANCE
+        return _MODEL_INSTANCE, resolved_model_size
 
 
 def transcribe_audio(
@@ -164,7 +226,7 @@ def transcribe_audio(
         compute_type,
     )
 
-    model = _get_model(
+    model, resolved_model_size = _get_model(
         model_size,
         resolved_device,
         resolved_compute_type,
@@ -223,7 +285,7 @@ def transcribe_audio(
         "language": info.language,
         "language_probability": info.language_probability,
         "duration": info.duration,
-        "model": model_size,
+        "model": resolved_model_size,
         "device": resolved_device,
         "compute_type": resolved_compute_type,
         "segments": result_segments,

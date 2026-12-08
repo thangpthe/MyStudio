@@ -1,4 +1,3 @@
-import { useEffect, useState } from "react";
 import { NavLink, Outlet, useLocation } from "react-router-dom";
 import {
   AudioLines,
@@ -11,7 +10,6 @@ import {
   Mic2,
   Sparkles,
 } from "lucide-react";
-import { fetchHealth, HealthResponse } from "../api";
 const NAV_ITEMS = [
   { to: "/projects", label: "Dự án", icon: FolderKanban, end: false },
   { to: "/studio", label: "Studio", icon: Sparkles, end: true },
@@ -26,30 +24,6 @@ const NAV_ITEMS = [
 export default function Layout() {
   const location = useLocation();
   const isEditorRoute = location.pathname.startsWith("/projects/");
-  const [health, setHealth] = useState<HealthResponse | null>(null);
-  const [online, setOnline] = useState<boolean>(false);
-
-  useEffect(() => {
-    let active = true;
-    const check = () => {
-      fetchHealth()
-        .then((res) => {
-          if (!active) return;
-          setHealth(res);
-          setOnline(true);
-        })
-        .catch(() => {
-          if (!active) return;
-          setOnline(false);
-        });
-    };
-    check();
-    const timer = window.setInterval(check, 15000);
-    return () => {
-      active = false;
-      window.clearInterval(timer);
-    };
-  }, []);
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col md:flex-row">
@@ -87,31 +61,7 @@ export default function Layout() {
           </nav>
         </div>
 
-        <div className="hidden md:block pt-6 border-t border-slate-800/80">
-          <div className="rounded-xl bg-slate-950/70 border border-slate-800 p-3.5 space-y-1.5">
-            <div className="flex items-center justify-between text-xs">
-              <span className="text-slate-400">FastAPI Backend</span>
-              <span
-                className={`inline-flex items-center gap-1.5 font-medium ${
-                  online ? "text-emerald-400" : "text-rose-400"
-                }`}
-              >
-                <span
-                  className={`h-2 w-2 rounded-full ${
-                    online ? "bg-emerald-400 animate-pulse" : "bg-rose-400"
-                  }`}
-                />
-                {online ? "Online" : "Offline"}
-              </span>
-            </div>
-            {health && (
-              <p className="text-[11px] text-slate-500">
-                {health.sample_rate / 1000} kHz WAV • {health.cached_pipelines}{" "}
-                cached pipeline{health.cached_pipelines === 1 ? "" : "s"}
-              </p>
-            )}
-          </div>
-        </div>
+
       </aside>
 
       <main className={`flex-1 overflow-y-auto ${isEditorRoute ? "min-h-0" : ""}`}>

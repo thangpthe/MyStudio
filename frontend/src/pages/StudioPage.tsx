@@ -30,7 +30,7 @@ const FALLBACK_VOICES: VoiceOption[] = [
 ];
 
 const SAMPLE_PROMPTS = [
-  "Welcome to Kokoro Studio! Your text is synthesized locally into crisp 24 kilohertz audio.",
+  "Welcome to My Studio! Your text is synthesized locally into crisp 24 kilohertz audio.",
   "Xin chào! Đây là hệ thống tổng hợp giọng nói tiếng Việt chạy trực tiếp trên máy bằng VieNeu-TTS.",
   "In a quiet valley surrounded by pine trees, the morning mist slowly lifted as the sun rose.",
 ];

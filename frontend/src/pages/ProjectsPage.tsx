@@ -92,11 +92,8 @@ export default function ProjectsPage() {
     <div className="space-y-6">
       <header>
         <h2 className="text-2xl font-bold tracking-tight text-white">
-          Medical Motion Graphics Studio — Dự án
+          Tạo video
         </h2>
-        <p className="text-sm text-slate-400 mt-1">
-          Tạo, quản lý và mở lại các dự án bài giảng y khoa nhiều phiên bản.
-        </p>
       </header>
 
       <form
@@ -105,14 +102,14 @@ export default function ProjectsPage() {
       >
         <h3 className="text-sm font-semibold text-white flex items-center gap-2">
           <FolderPlus className="h-4 w-4 text-sky-400" />
-          Tạo dự án bài giảng mới
+          Tạo mới
         </h3>
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
           <input
             type="text"
             value={name}
             onChange={(e) => setName(e.target.value)}
-            placeholder="Tên dự án (VD: Kiểm soát nhiễm khuẩn)"
+            placeholder="Tên dự án "
             className="rounded-xl border border-slate-800 bg-slate-950/80 px-3.5 py-2.5 text-sm text-slate-100"
             required
           />
@@ -120,7 +117,7 @@ export default function ProjectsPage() {
             type="text"
             value={lessonTitle}
             onChange={(e) => setLessonTitle(e.target.value)}
-            placeholder="Tên bài học đầu tiên"
+            placeholder="Tên"
             className="rounded-xl border border-slate-800 bg-slate-950/80 px-3.5 py-2.5 text-sm text-slate-100"
           />
           <input

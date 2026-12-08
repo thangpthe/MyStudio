@@ -137,25 +137,8 @@ export default function ProjectBriefPanel({ projectId }: { projectId: string }) 
   return (
     <section className="rounded-2xl border border-slate-800 bg-slate-900/60 p-4 space-y-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h3 className="flex items-center gap-2 text-sm font-semibold text-white">
-            <FileText className="h-4 w-4 text-sky-400" />
-            Unified Project Brief
-          </h3>
-          <p className="mt-1 text-xs text-slate-400">
-            Add source documents, then generate a brief grounded in their extracted text.
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          <span className="text-[11px] text-slate-500">{sources.length} source{sources.length === 1 ? "" : "s"}</span>
-          <button type="button" onClick={() => setExpanded((value) => !value)} className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2.5 py-2 text-xs text-slate-300 hover:text-white">
-            {expanded ? "Collapse" : "Open brief"}<ChevronDown className={`h-3.5 w-3.5 transition-transform ${expanded ? "rotate-180" : ""}`} />
-          </button>
-          <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-sky-500/30 bg-sky-500/15 px-3 py-2 text-xs font-semibold text-sky-300">
-            <Upload className="h-3.5 w-3.5" />Upload TXT/DOCX
-            <input type="file" accept=".txt,.docx,text/plain,application/vnd.openxmlformats-officedocument.wordprocessingml.document" onChange={(event) => void handleUpload(event)} disabled={busy} className="hidden" />
-          </label>
-        </div>
+        
+
       </div>
 
       {expanded && error && (
@@ -181,17 +164,17 @@ export default function ProjectBriefPanel({ projectId }: { projectId: string }) 
               rows={3}
               value={ideaText}
               onChange={(event) => setIdeaText(event.target.value)}
-              placeholder="What should this video explain?"
+              placeholder="Nội dung ý tưởng"
               className="rounded-xl border border-slate-800 bg-slate-950 px-3 py-2 text-xs text-slate-100"
             />
             <input
               value={targetAudience}
               onChange={(event) => setTargetAudience(event.target.value)}
-              placeholder="Target audience (optional)"
+              placeholder="Đối tượng mục tiêu (tùy chọn)"
               className="h-10 rounded-xl border border-slate-800 bg-slate-950 px-3 py-2 text-xs text-slate-100"
             />
             <label className="text-[11px] text-slate-400">
-              Duration (seconds)
+              Thời lượng(giây)
               <input
                 type="number"
                 min={15}

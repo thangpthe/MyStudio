@@ -219,7 +219,83 @@ def _resolve_lesson_urls(lesson: dict[str, Any], api_base_url: str) -> dict[str,
     for track in resolved.get("audioTracks", []):
         if track.get("url"):
             track["url"] = _resolve_asset_url(track["url"], api_base_url)
+    timeline = resolved.get("timeline")
+    if isinstance(timeline, dict):
+        for clip in timeline.get("clips", []):
+            if clip.get("sourceUrl"):
+                clip["sourceUrl"] = _resolve_asset_url(clip["sourceUrl"], api_base_url)
     return resolved
+
+
+def _lesson_to_timeline(lesson: dict[str, Any]) -> dict[str, Any]:
+    """Adapt legacy lesson fields to neutral clips without changing the project."""
+    explicit = lesson.get("timeline")
+    if isinstance(explicit, dict) and isinstance(explicit.get("clips"), list):
+        return {"clips": explicit["clips"]}
+
+    clips: list[dict[str, Any]] = []
+    for scene in lesson.get("scenes", []):
+        start = max(0, int(scene.get("startFrame", 0)))
+        duration = max(1, int(scene.get("durationInFrames", 150)))
+        data = scene.get("data") or {}
+        image_url = data.get("imageUrl")
+        if image_url:
+            clips.append({
+                "id": f"{scene.get('id', 'scene')}:image",
+                "type": "image",
+                "startFrame": start,
+                "durationInFrames": duration,
+                "layer": 0,
+                "sourceUrl": image_url,
+            })
+        title = str(scene.get("title") or "")
+        if title and not image_url:
+            clips.append({
+                "id": f"{scene.get('id', 'scene')}:text",
+                "type": "text",
+                "startFrame": start,
+                "durationInFrames": duration,
+                "layer": 0,
+                "text": title,
+                "style": {"color": "#ffffff", "fontSize": 42, "display": "flex", "alignItems": "center", "justifyContent": "center"},
+            })
+
+    for track in lesson.get("audioTracks", []):
+        duration = _audio_clip_duration(track, int(lesson.get("fps", 30)))
+        if duration > 0 and track.get("url"):
+            clips.append({
+                "id": track.get("id", f"audio:{len(clips)}"),
+                "type": "audio",
+                "startFrame": max(0, int(track.get("startFrame", 0))),
+                "durationInFrames": duration,
+                "layer": 1000,
+                "sourceUrl": track["url"],
+                "sourceOffsetInFrames": max(0, int(track.get("trimStartFrame") or 0)),
+                "volume": float(track.get("volume", 1.0)),
+            })
+
+    fps = max(1, int(lesson.get("fps", 30)))
+    for index, cue in enumerate(lesson.get("subtitles", [])):
+        start = max(0, math.floor(float(cue.get("start", 0)) * fps))
+        end = max(start + 1, math.ceil(float(cue.get("end", 0)) * fps))
+        clips.append({
+            "id": f"subtitle:{index}",
+            "type": "text",
+            "startFrame": start,
+            "durationInFrames": end - start,
+            "layer": 2000,
+            "text": str(cue.get("text", "")),
+            "style": {"color": "#ffffff", "fontSize": 28, "display": "flex", "alignItems": "flex-end", "justifyContent": "center", "paddingBottom": 32},
+        })
+    return {"clips": clips}
+
+
+def _audio_clip_duration(track: dict[str, Any], fps: int) -> int:
+    source_frames = max(0, math.floor(max(0.0, float(track.get("durationSeconds", 0))) * max(1, fps) + 0.5))
+    trim_start = max(0, int(track.get("trimStartFrame") or 0))
+    available = max(0, source_frames - trim_start)
+    requested = track.get("clipDurationInFrames")
+    return available if requested is None else min(available, max(0, int(requested)))
 
 
 def _lesson_duration_in_frames(lesson: dict[str, Any], fps: int) -> int:
@@ -280,7 +356,8 @@ def render_medical_lecture(
     height = int(lesson.get("height", 720))
     fps = int(lesson.get("fps", 30))
 
-    props = {"projectName": payload.projectName, "lesson": lesson}
+    timeline = _lesson_to_timeline(lesson)
+    props = {"width": width, "height": height, "fps": fps, "timeline": timeline}
     cli_entry = REMOTION_DIR / "node_modules" / "@remotion" / "cli" / "remotion-cli.js"
     node_bin = shutil.which("node")
     if not (node_bin and cli_entry.exists()):
@@ -300,7 +377,7 @@ def render_medical_lecture(
             str(cli_entry),
             "render",
             "src/index.ts",
-            "MedicalLectureComposition",
+            "TimelineComposition",
             str(out_mp4),
             f"--props={props_path}",
             f"--width={width}",
@@ -340,7 +417,15 @@ def render_medical_lecture(
             props_path.unlink(missing_ok=True)
 
     scenes = lesson.get("scenes", [])
-    total_frames = _lesson_duration_in_frames(lesson, fps)
+    timeline = _lesson_to_timeline(lesson)
+    total_frames = max(
+        150 if not timeline.get("clips") else 30,
+        max(
+            (max(0, int(clip.get("startFrame", 0))) + max(1, int(clip.get("durationInFrames", 1)))
+             for clip in timeline.get("clips", [])),
+            default=0,
+        ),
+    )
     duration_seconds = round(total_frames / max(1, fps), 2)
     size_bytes = out_mp4.stat().st_size if out_mp4.exists() else 0
 
@@ -372,7 +457,7 @@ def create_render_job(payload: MedicalLectureRenderRequest) -> RenderJobRecord:
         job_id=job_id,
         title=str(lesson.get("title") or payload.projectName),
         status="queued",
-        composition_id="MedicalLectureComposition",
+        composition_id="TimelineComposition",
         width=int(lesson.get("width", 1280)),
         height=int(lesson.get("height", 720)),
         fps=int(lesson.get("fps", 30)),

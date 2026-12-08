@@ -10,6 +10,8 @@ import {
 } from "./schema/project";
 import { VideoComposition } from "./VideoComposition";
 import { VideoCompositionProps } from "./types";
+import { TimelineComposition } from "./TimelineComposition";
+import { TimelineSchema, calculateTimelineDurationInFrames } from "./schema/timeline";
 
 const DEFAULT_PROPS: VideoCompositionProps = {
   title: "VideoCreator Studio",
@@ -82,6 +84,26 @@ export const RemotionRoot: React.FC = () => {
           return {
             durationInFrames: Math.max(30, Math.round(totalSeconds * fps)),
             fps,
+          };
+        }}
+      />
+
+      <Composition
+        id="TimelineComposition"
+        component={TimelineComposition as unknown as React.FC<Record<string, unknown>>}
+        durationInFrames={150}
+        fps={30}
+        width={1280}
+        height={720}
+        defaultProps={{ fps: 30, timeline: { clips: [] } }}
+        calculateMetadata={({ props }) => {
+          const timeline = TimelineSchema.parse((props as { timeline?: unknown }).timeline ?? { clips: [] });
+          const fps = Number((props as { fps?: number }).fps) || 30;
+          return {
+            durationInFrames: calculateTimelineDurationInFrames(timeline, fps),
+            fps,
+            width: Number((props as { width?: number }).width) || 1280,
+            height: Number((props as { height?: number }).height) || 720,
           };
         }}
       />
