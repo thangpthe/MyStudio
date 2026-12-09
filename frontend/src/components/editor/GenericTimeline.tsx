@@ -14,13 +14,15 @@ interface GenericTimelineProps {
   onDeleteClip: (clipId: string) => void;
   onDropMedia: (payload: { type: "image" | "video" | "audio"; sourceUrl: string; title: string }, startFrame: number) => void;
   onAddText: (startFrame: number) => void;
+  showText?: boolean;
 }
 
 type Lane = "visual" | "audio" | "text";
 const laneTypes: Record<Lane, StudioTimelineClip["type"][]> = { visual: ["image", "video"], audio: ["audio"], text: ["text"] };
 const laneLabels: Record<Lane, string> = { visual: "VISUAL", audio: "AUDIO", text: "TEXT" };
 
-export default function GenericTimeline({ clips, fps, selectedClipIds, onSelectClip, onMoveClip, onResizeClip, onDeleteClip, onDropMedia, onAddText }: GenericTimelineProps) {
+export default function GenericTimeline({ clips, fps, selectedClipIds, onSelectClip, onMoveClip, onResizeClip, onDeleteClip, onDropMedia, onAddText, showText = true }: GenericTimelineProps) {
+  void showText;
   const [snapEnabled, setSnapEnabled] = useState(true);
   const [moving, setMoving] = useState<{ id: string; startX: number; startFrame: number } | null>(null);
   const [resizing, setResizing] = useState<{ id: string; startX: number; startFrame: number; duration: number; edge: "start" | "end" } | null>(null);
@@ -49,7 +51,9 @@ export default function GenericTimeline({ clips, fps, selectedClipIds, onSelectC
       const payload = JSON.parse(raw) as { type?: "image" | "video" | "audio"; sourceUrl?: string; title?: string };
       if (!payload.type || !payload.sourceUrl) return;
       if (!laneTypes[lane].includes(payload.type)) return;
-      onDropMedia({ type: payload.type, sourceUrl: payload.sourceUrl, title: payload.title || payload.type }, frameAt(event.clientX, event.currentTarget.getBoundingClientRect().left));
+      const laneRect = event.currentTarget.getBoundingClientRect();
+      const timelineLeft = laneRect.left + 92;
+      onDropMedia({ type: payload.type, sourceUrl: payload.sourceUrl, title: payload.title || payload.type }, frameAt(event.clientX, timelineLeft));
     } catch { /* Ignore malformed external drag data. */ }
   };
 

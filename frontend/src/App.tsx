@@ -8,6 +8,7 @@ const ClonePage = lazy(() => import("./pages/ClonePage"));
 const ImageGenPage = lazy(() => import("./pages/ImageGenPage"));
 const LibraryPage = lazy(() => import("./pages/LibraryPage"));
 const SceneEditorPage = lazy(() => import("./pages/SceneEditorPage"));
+const TimelineEditorPage = lazy(() => import("./pages/TimelineEditorPage"));
 const StudioPage = lazy(() => import("./pages/StudioPage"));
 const SubtitlesPage = lazy(() => import("./pages/SubtitlesPage"));
 const VoicesPage = lazy(() => import("./pages/VoicesPage"));
@@ -63,7 +64,8 @@ export default function App() {
             <Route path="/" element={<Layout />}>
               <Route index element={<ProjectsPage />} />
               <Route path="projects" element={<ProjectsPage />} />
-              <Route path="projects/:projectId" element={<SceneEditorPage />} />
+              <Route path="projects/:projectId" element={<TimelineEditorPage />} />
+              <Route path="projects/:projectId/legacy" element={<SceneEditorPage />} />
               <Route path="studio" element={<StudioPage />} />
               <Route path="workflow" element={<WorkflowPage />} />
               <Route path="assets" element={<AssetsPage />} />
